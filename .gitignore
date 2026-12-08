@@ -1,2 +1,4 @@
 .freebuff/
 out/
+.venv/
+__pycache__/
