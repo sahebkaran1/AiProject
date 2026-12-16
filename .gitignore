@@ -3,3 +3,5 @@ out/
 .venv/
 __pycache__/
 tools/online_config.json
+tools/chat_history.json
+tools/skills_config.json

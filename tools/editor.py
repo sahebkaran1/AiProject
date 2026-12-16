@@ -6,6 +6,7 @@ Simple questions get a direct answer in one request.
 Only questions that need analysis are split into steps and run one by one.
 """
 
+import html as html_lib
 import json
 import os
 import re
@@ -13,13 +14,20 @@ import ssl
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 
 BASE = "http://127.0.0.1:11434"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(APP_DIR)
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "online_config.json")
+HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
+SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
+SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
 ONLINE_TIMEOUT = 30
 PREFERRED_MODELS = (
     "nanbeige/Nanbeige4.3-3B",
@@ -47,7 +55,25 @@ FILE_TOOL_SYSTEM = (
     "مسیرها را کامل بنویس. اگر کاربر کار روی فایل نخواست، فقط جواب بده."
 )
 
-TOOL_BLOCK_RE = re.compile(r"\[\[FILE_TOOL\]\](.*?)\[\[/FILE_TOOL\]\]", re.S)
+TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
+
+WEB_TOOL_SYSTEM = (
+    "شما به اینترنت دسترسی دارید. "
+    "برای کار وب، فقط یک بلوک به این شکل بنویس:\n"
+    "[[WEB_TOOL]]\n"
+    '{"tool": "search_web", "query": "عبارت جست‌وجو"}\n'
+    "[[/WEB_TOOL]]\n"
+    "ابزارها: search_web (query) برای جست‌وجوی وب، fetch_url (url) برای خواندن یک صفحه وب. "
+    "هر بار فقط یک ابزار را صدا بزن. "
+    "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس."
+)
+
+WEB_LABELS = {
+    "fetch_url": "خواندن صفحه وب",
+    "search_web": "جست‌وجوی وب",
+}
+
+MAX_WEB_CHARS = 20000
 
 TOOL_LABELS = {
     "read_file": "خواندن فایل",
@@ -348,15 +374,6 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
         return "[خطا: " + str(exc) + "]"
 
 
-def chat_once(model, prompt, system, cancel_event, max_tokens=512, online=None):
-    """Send one chat request to Ollama or an online API. Returns the answer text."""
-    messages = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
-    return chat_messages(model, messages, cancel_event, max_tokens, online)
-
-
 def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
     """Send a message list to Ollama or an online API. Returns the answer text."""
     if online:
@@ -406,12 +423,12 @@ def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
         return "[خطا: " + str(exc) + "]"
 
 
-# ---------- file tools ----------
-def parse_file_tool_calls(text):
-    """Find [[FILE_TOOL]] blocks in model text and return call dicts."""
+# ---------- tool blocks ----------
+def parse_tool_calls(text):
+    """Find file/web tool blocks in model text and return call dicts."""
     calls = []
-    for block in TOOL_BLOCK_RE.findall(text or ""):
-        raw = block.strip()
+    for match in TOOL_BLOCK_RE.finditer(text or ""):
+        raw = match.group(2).strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
             raw = re.sub(r"\s*```$", "", raw)
@@ -426,9 +443,11 @@ def parse_file_tool_calls(text):
     return calls
 
 
-def strip_file_tool_blocks(text):
+def strip_tool_blocks(text):
     return TOOL_BLOCK_RE.sub("", text or "").strip()
 
+
+# ---------- file tools ----------
 
 def resolve_tool_path(path, base_dir):
     p = (path or "").strip().strip('"').strip("'")
@@ -513,6 +532,70 @@ def execute_file_tool(call, base_dir):
             return True, "پوشه ساخته شد: %s" % path
 
         return False, "[خطا: ابزار ناشناخته: %s]" % tool
+    except Exception as exc:
+        return False, "[خطا: %s]" % exc
+
+
+# ---------- web tools ----------
+def _http_get(url, timeout=20):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            "Accept-Language": "fa,en;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+        return resp.read(800000).decode("utf-8", errors="replace")
+
+
+def _strip_html(text):
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text or "")
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _search_web(query):
+    """Search Bing (RSS output, no key) and return numbered results."""
+    url = "https://www.bing.com/search?format=rss&q=" + urllib.parse.quote_plus(query)
+    root = ET.fromstring(_http_get(url))
+    lines = []
+    for i, item in enumerate(root.findall(".//item")[:8], 1):
+        title = _strip_html(item.findtext("title") or "")
+        link = (item.findtext("link") or "").strip()
+        desc = _strip_html(item.findtext("description") or "")[:250]
+        lines.append("%d. %s\n   %s\n   %s" % (i, title, link, desc))
+    if not lines:
+        return "نتیجه‌ای برای «%s» پیدا نشد." % query
+    return "نتیجه‌های جست‌وجوی «%s»:\n%s" % (query, "\n".join(lines))
+
+
+def _fetch_url(url):
+    """Download a page and return its text."""
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    raw = _http_get(url)
+    head = raw[:3000].lower()
+    text = _strip_html(raw) if ("<html" in head or "<body" in head) else raw.strip()
+    return text[:MAX_WEB_CHARS] or "(صفحه متنی نداشت)"
+
+
+def execute_web_tool(call):
+    """Run one web tool. Returns (ok, message)."""
+    tool = str(call.get("tool") or "").strip()
+    target = str(call.get("url") or call.get("query") or "").strip()
+    if not target:
+        return False, "[خطا: نشانی یا عبارت جست‌وجو داده نشده است.]"
+    if tool == "fetch_url" and "://" in target and not re.match(r"^https?://", target, re.I):
+        return False, "[خطا: فقط نشانی http و https مجاز است.]"
+    try:
+        if tool == "search_web":
+            return True, _search_web(target)
+        if tool == "fetch_url":
+            return True, "محتوای صفحه %s:\n%s" % (target, _fetch_url(target))
+        return False, "[خطا: ابزار وب ناشناخته: %s]" % tool
     except Exception as exc:
         return False, "[خطا: %s]" % exc
 
@@ -777,6 +860,128 @@ def parse_steps(text):
     return steps
 
 
+# ---------- json files ----------
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write_json(path, data):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+# ---------- skills ----------
+def read_skills():
+    """Return skill name -> text for .md and .txt files in SKILLS_DIR."""
+    try:
+        os.makedirs(SKILLS_DIR, exist_ok=True)
+        names = sorted(os.listdir(SKILLS_DIR))
+    except OSError:
+        return {}
+    out = {}
+    for fname in names:
+        base, ext = os.path.splitext(fname)
+        path = os.path.join(SKILLS_DIR, fname)
+        if ext.lower() not in (".md", ".txt") or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read().strip()
+        except OSError:
+            continue
+        if text:
+            out[base] = text
+    return out
+
+
+def load_enabled_skills():
+    data = _read_json(SKILLS_CONFIG_PATH, [])
+    if not isinstance(data, list):
+        return set()
+    return {str(x) for x in data if isinstance(x, str)}
+
+
+def save_enabled_skills(names):
+    return _write_json(SKILLS_CONFIG_PATH, sorted(set(names)))
+
+
+def active_skills_text():
+    """Return the text of enabled skills for the system prompt."""
+    enabled = load_enabled_skills()
+    parts = [
+        "### مهارت: %s\n%s" % (name, text)
+        for name, text in read_skills().items()
+        if name in enabled
+    ]
+    return "\n\n".join(parts)
+
+
+# ---------- chat memory ----------
+MAX_HISTORY_STORED = 200
+MAX_HISTORY_SEND = 10
+MAX_HISTORY_CHARS = 6000
+
+
+def clean_history(items):
+    out = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            out.append({"role": role, "content": content})
+    return out[-MAX_HISTORY_STORED:]
+
+
+def load_history():
+    return clean_history(_read_json(HISTORY_PATH, []))
+
+
+def save_history(history):
+    return _write_json(HISTORY_PATH, clean_history(history))
+
+
+def history_for_model(history):
+    """Return the recent history that fits in the model context."""
+    out = []
+    total = 0
+    for item in reversed(history or []):
+        role = item.get("role")
+        content = str(item.get("content") or "").strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        if len(out) >= MAX_HISTORY_SEND:
+            break
+        if out and total + len(content) > MAX_HISTORY_CHARS:
+            break
+        content = content[:MAX_HISTORY_CHARS]
+        out.append({"role": role, "content": content})
+        total += len(content)
+    out.reverse()
+    return out
+
+
+def build_messages(system, prompt, history=None):
+    """Build a request message list: system + old chat + new user message."""
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.extend(history or [])
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
 # ---------- UI ----------
 STEP_STYLES = {
     "pending": ("[...] ", "#808080"),
@@ -792,19 +997,24 @@ class EditorApp:
         self.busy = False
         self.cancel_event = threading.Event()
         self.online_config = load_online_config()
+        self.history = load_history()
 
         root.title("چت + مراحل کار - Ollama")
-        root.geometry("800x650")
+        root.geometry("1000x650")
         root.minsize(640, 460)
         self._local_model = ""
 
         self._build_ui()
         self._load_models()
+        for item in self.history:
+            role = "شما" if item.get("role") == "user" else "مدل"
+            self.append_chat(role, item.get("content", ""))
 
         self.append_chat(
             "مدل",
             "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
             "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
+            "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
             "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
             "برای توقف، دکمه «توقف» را بزنید.",
         )
@@ -866,6 +1076,13 @@ class EditorApp:
             command=self._on_toggle_online,
         )
         self.online_check.pack(side="right", padx=(2, 4), pady=8)
+        self.skills_btn = tk.Button(
+            top,
+            text="مهارت‌ها",
+            font=("Tahoma", 9),
+            command=self.open_skills_dialog,
+        )
+        self.skills_btn.pack(side="right", padx=(4, 2), pady=6)
 
         self.file_access_var = tk.BooleanVar(value=False)
         self.file_access_check = tk.Checkbutton(
@@ -878,6 +1095,18 @@ class EditorApp:
             command=self._on_toggle_file_access,
         )
         self.file_access_check.pack(side="right", padx=(2, 4), pady=8)
+
+        self.web_access_var = tk.BooleanVar(value=False)
+        self.web_access_check = tk.Checkbutton(
+            top,
+            text="اجازه دسترسی به وب",
+            variable=self.web_access_var,
+            bg="#f0f0f0",
+            activebackground="#f0f0f0",
+            font=("Tahoma", 9),
+            command=self._on_toggle_web_access,
+        )
+        self.web_access_check.pack(side="right", padx=(2, 4), pady=8)
 
         self.status_label = tk.Label(
             top, text="آماده", fg="#006400", bg="#f0f0f0", font=("Tahoma", 9)
@@ -1129,6 +1358,16 @@ class EditorApp:
                 parent=self.root,
             )
 
+    def _on_toggle_web_access(self):
+        if self.web_access_var.get():
+            messagebox.showinfo(
+                "دسترسی به وب",
+                "دسترسی به وب فعال شد.\n"
+                "مدل می‌تواند صفحه‌های وب را بخواند و در وب جست‌وجو کند.\n"
+                "تا وقتی این تیک روشن است، کارها بدون تأیید جداگانه انجام می‌شوند.",
+                parent=self.root,
+            )
+
     def _on_model_selected(self, event=None):
         value = self.model_var.get().strip()
         if value:
@@ -1213,6 +1452,69 @@ class EditorApp:
             self._local_model = chosen
             self.model_var.set(chosen)
         self._refresh_active_model()
+
+    def open_skills_dialog(self):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("مهارت‌ها")
+        dlg.configure(bg="#f0f0f0")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+
+        body = tk.Frame(dlg, bg="#f0f0f0", padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body,
+            text="مهارت‌های فعال (فایل‌های متنی در پوشهٔ skills)",
+            bg="#f0f0f0",
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+        ).pack(fill="x", pady=(0, 6))
+
+        skills = read_skills()
+        if not skills:
+            tk.Label(
+                body,
+                text="هیچ مهارتی در پوشهٔ skills نیست.\nیک فایل متنی (.md یا .txt) در آن پوشه بگذارید.",
+                bg="#f0f0f0",
+                fg="#555555",
+                font=("Tahoma", 9),
+                anchor="e",
+                justify="right",
+            ).pack(fill="x", pady=(0, 8))
+        else:
+            enabled = load_enabled_skills()
+
+            def on_toggle(name, var):
+                if var.get():
+                    enabled.add(name)
+                else:
+                    enabled.discard(name)
+                save_enabled_skills(enabled)
+
+            for name in skills:
+                var = tk.BooleanVar(value=name in enabled)
+                tk.Checkbutton(
+                    body,
+                    text=name,
+                    variable=var,
+                    bg="#f0f0f0",
+                    activebackground="#f0f0f0",
+                    font=("Tahoma", 9),
+                    anchor="e",
+                    justify="right",
+                    command=lambda n=name, v=var: on_toggle(n, v),
+                ).pack(anchor="e", pady=2)
+
+        tk.Button(
+            body, text="بستن", font=("Tahoma", 10), command=dlg.destroy
+        ).pack(anchor="e", pady=(10, 0), ipadx=8)
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + 30
+        dlg.geometry("+%d+%d" % (x, y))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
 
     def open_online_settings(self):
         dlg = tk.Toplevel(self.root)
@@ -1576,6 +1878,9 @@ class EditorApp:
                 messagebox.showwarning("هشدار", "هیچ مدلی در دسترس نیست.", parent=self.root)
                 return
 
+        history = history_for_model(self.history)
+        self._add_history("user", msg)
+
         self.append_chat("شما", msg)
         self.input_text.delete("1.0", "end")
 
@@ -1587,59 +1892,77 @@ class EditorApp:
         self.model_combo.configure(state="disabled")
         self.online_check.configure(state="disabled")
         self.online_btn.configure(state="disabled")
+        self.skills_btn.configure(state="disabled")
         self.file_access_check.configure(state="disabled")
+        self.web_access_check.configure(state="disabled")
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
         self.root.configure(cursor="watch")
 
         worker = threading.Thread(
-            target=self._run_task, args=(msg, model, online, self.cancel_event), daemon=True
+            target=self._run_task,
+            args=(msg, model, online, self.cancel_event, history),
+            daemon=True,
         )
         worker.start()
+
+    def _add_history(self, role, content):
+        text = (content or "").strip()
+        if role not in ("user", "assistant") or not text:
+            return
+        self.history.append({"role": role, "content": text})
+        self.history = self.history[-MAX_HISTORY_STORED:]
+        save_history(self.history)
 
     def stop(self):
         if self.busy:
             self.cancel_event.set()
             self._set_status("در حال توقف...", "#cc0000")
 
-    def _run_task(self, msg, model, online, cancel):
+    def _run_task(self, msg, model, online, cancel, history):
         if needs_analysis(msg):
-            self._run_steps(msg, model, online, cancel)
+            self._run_steps(msg, model, online, cancel, history)
         else:
-            self._run_direct(msg, model, online, cancel)
+            self._run_direct(msg, model, online, cancel, history)
         self.root.after(0, self._finish_task)
 
-    def _handle_file_tool(self, call, cancel):
+    def _handle_tool(self, call, cancel):
         tool = str(call.get("tool") or "").strip()
-        if tool not in TOOL_LABELS:
-            return "[خطا: ابزار ناشناخته: %s]" % tool
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = resolve_tool_path(str(call.get("path") or ""), base_dir)
-        if not path:
-            return "[خطا: مسیر فایل داده نشده است.]"
+        label = TOOL_LABELS.get(tool) or WEB_LABELS.get(tool) or tool
+        target = str(call.get("path") or call.get("url") or call.get("query") or "").strip()
+        if tool in WEB_LABELS:
+            chat_role = "وب"
+        else:
+            chat_role = "فایل"
+            target = resolve_tool_path(target, BASE_DIR) or target
         self.root.after(
-            0,
-            lambda: self.append_step("در حال اجرا: %s -> %s" % (TOOL_LABELS[tool], path), "running"),
+            0, lambda: self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
         )
-        ok, result = execute_file_tool(call, base_dir)
+        if tool in WEB_LABELS:
+            ok, result = execute_web_tool(call)
+        else:
+            ok, result = execute_file_tool(call, BASE_DIR)
         self.root.after(
             0,
             lambda: self.append_step(
-                ("انجام شد: " if ok else "خطا: ") + TOOL_LABELS[tool] + " -> " + path,
+                ("انجام شد: " if ok else "خطا: ") + label + " -> " + target,
                 "done" if ok else "error",
             ),
         )
         short = result if len(result) <= 1500 else result[:1500] + "\n..."
-        self.root.after(0, lambda: self.append_chat("فایل", short))
+        self.root.after(0, lambda: self.append_chat(chat_role, short))
         return result
 
-    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6):
-        """Ask the model and run any approved file tool calls in a loop."""
-        use_tools = bool(self.file_access_var.get())
-        sys_text = (system + "\n\n" + FILE_TOOL_SYSTEM) if use_tools else system
-        messages = []
-        if sys_text:
-            messages.append({"role": "system", "content": sys_text})
-        messages.append({"role": "user", "content": prompt})
+    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None):
+        """Ask the model and run any approved file/web tool calls in a loop."""
+        use_file = bool(self.file_access_var.get())
+        use_web = bool(self.web_access_var.get())
+        use_tools = use_file or use_web
+        sys_text = self._system_with_skills(system)
+        if use_file:
+            sys_text += "\n\n" + FILE_TOOL_SYSTEM
+        if use_web:
+            sys_text += "\n\n" + WEB_TOOL_SYSTEM
+        messages = build_messages(sys_text, prompt, history)
         answer = ""
         for _ in range(max_rounds):
             if cancel.is_set():
@@ -1647,7 +1970,7 @@ class EditorApp:
             answer = chat_messages(model, messages, cancel, max_tokens=1024, online=online)
             if cancel.is_set():
                 break
-            calls = parse_file_tool_calls(answer) if use_tools else []
+            calls = parse_tool_calls(answer) if use_tools else []
             if not calls:
                 break
             messages.append({"role": "assistant", "content": answer})
@@ -1655,7 +1978,14 @@ class EditorApp:
             for call in calls:
                 if cancel.is_set():
                     break
-                results.append(self._handle_file_tool(call, cancel))
+                tool = str(call.get("tool") or "").strip()
+                allowed = (tool in WEB_LABELS and use_web) or (
+                    tool in TOOL_LABELS and use_file
+                )
+                if allowed:
+                    results.append(self._handle_tool(call, cancel))
+                else:
+                    results.append("[خطا: این ابزار اجازه ندارد: %s]" % tool)
             if cancel.is_set():
                 break
             messages.append(
@@ -1665,9 +1995,16 @@ class EditorApp:
                     + "\n\nادامه بده یا جواب نهایی را بنویس.",
                 }
             )
-        return strip_file_tool_blocks(answer) if use_tools else answer
+        return strip_tool_blocks(answer) if use_tools else answer
 
-    def _run_direct(self, msg, model, online, cancel):
+    def _system_with_skills(self, system):
+        """Add the text of enabled skills to the system prompt."""
+        skills_text = active_skills_text()
+        if not skills_text:
+            return system
+        return (system + "\n\n" + skills_text) if system else skills_text
+
+    def _run_direct(self, msg, model, online, cancel, history=None):
         self.root.after(0, lambda: self._set_status("در حال پاسخ مستقیم...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -1677,18 +2014,22 @@ class EditorApp:
             ),
         )
 
-        answer = self._answer_with_tools(msg, DIRECT_SYSTEM, model, online, cancel)
+        answer = self._answer_with_tools(
+            msg, DIRECT_SYSTEM, model, online, cancel, history=history
+        )
 
         if cancel.is_set():
             self.root.after(0, lambda: self.append_chat("مدل", "[متوقف شد]"))
             self.root.after(0, lambda: self.append_step("متوقف شد", "error"))
             return
 
+        if answer and not answer.startswith("[خطا"):
+            self._add_history("assistant", answer)
         self.root.after(0, lambda: self.append_chat("مدل", answer or "[پاسخ خالی]"))
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
         self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
-    def _run_steps(self, msg, model, online, cancel):
+    def _run_steps(self, msg, model, online, cancel, history=None):
         self.root.after(0, lambda: self._set_status("در حال تحلیل و برنامه‌ریزی...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -1700,7 +2041,10 @@ class EditorApp:
             "هر مرحله را در یک خط جداگانه با شماره بنویس (مثلاً 1. اولین مرحله). "
             "اگر کار ساده است، فقط یک مرحله بنویس.\n\nکار: " + msg
         )
-        plan = chat_once(model, plan_prompt, PLAN_SYSTEM, cancel, online=online)
+        plan_messages = build_messages(
+            self._system_with_skills(PLAN_SYSTEM), plan_prompt, history
+        )
+        plan = chat_messages(model, plan_messages, cancel, online=online)
 
         if cancel.is_set():
             self.root.after(0, lambda: self.append_chat("مدل", "[متوقف شد]"))
@@ -1712,6 +2056,7 @@ class EditorApp:
         self.root.after(0, lambda: self.show_plan_steps(steps))
 
         results = []
+        saved = []
         total = len(steps)
         for i, step in enumerate(steps, start=1):
             if cancel.is_set():
@@ -1732,19 +2077,25 @@ class EditorApp:
                 % (i, total, step, msg, "\n".join(results))
             )
             result = self._answer_with_tools(
-                exec_prompt, STEP_SYSTEM, model, online, cancel
+                exec_prompt, STEP_SYSTEM, model, online, cancel, history=history
             )
 
             if cancel.is_set():
                 break
 
-            results.append("مرحله %d: %s" % (i, result))
+            entry = "مرحله %d: %s" % (i, result)
+            results.append(entry)
+            if result and not result.startswith("[خطا"):
+                saved.append(entry)
             self.root.after(
                 0, lambda step=step: self.append_step("انجام شد: " + step, "done")
             )
             self.root.after(
                 0, lambda i=i, result=result: self.append_chat("مدل", "مرحله %d: %s" % (i, result))
             )
+
+        if saved:
+            self._add_history("assistant", "\n".join(saved))
 
         if cancel.is_set():
             self.root.after(
@@ -1762,7 +2113,9 @@ class EditorApp:
         self.btn_stop.configure(state="disabled")
         self.online_check.configure(state="normal")
         self.online_btn.configure(state="normal")
+        self.skills_btn.configure(state="normal")
         self.file_access_check.configure(state="normal")
+        self.web_access_check.configure(state="normal")
         self._sync_source_ui()
         self.root.configure(cursor="")
         if self.status_label.cget("text").startswith("در حال"):
