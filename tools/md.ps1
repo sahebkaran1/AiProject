@@ -36,7 +36,7 @@ param(
   [string]$OutFile,
   [string]$To = 'fa',
   [int]$ChunkChars = 5000,
-  [int]$NumCtx = 8192,
+  [int]$NumCtx = 4096,
   [double]$Temperature = 0.4
 )
 
@@ -65,7 +65,7 @@ function Resolve-ModelName {
     if (-not $hit) { throw "مدل '$Wanted' نصب نیست. نصب‌شده‌ها: $($installed -join ', ')" }
     return $hit
   }
-  foreach ($preferred in @('qwen2.5:7b', 'qwen2.5:3b', 'llama3.2:3b')) {
+      foreach ($preferred in @('nanbeige/Nanbeige4.3-3B', 'qwen2.5:7b', 'qwen2.5:3b', 'llama3.2:3b')) {
     $hit = $installed | Where-Object { $_ -eq $preferred -or $_ -like "$preferred*" } | Select-Object -First 1
     if ($hit) { return $hit }
   }
@@ -83,8 +83,9 @@ function Invoke-Model {
     model    = $script:ModelName
     messages = $messages
     stream   = $false
-    options  = @{ num_ctx = $NumCtx; temperature = $Temperature }
+    options  = @{ num_ctx = $NumCtx; temperature = $Temperature; num_predict = 1024 }
   }
+  if ($script:ModelName -like 'nanbeige*') { $body.think = $false }
 
   $json = $body | ConvertTo-Json -Depth 8
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)

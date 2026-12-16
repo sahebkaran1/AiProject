@@ -25,7 +25,7 @@ function Resolve-ModelName {
         $hit = $installed | Where-Object { $_ -eq $Wanted -or $_ -like "$Wanted*" } | Select-Object -First 1
         if ($hit) { return $hit }
     }
-    foreach ($preferred in @('qwen2.5:7b', 'qwen2.5:3b', 'llama3.2:3b')) {
+    foreach ($preferred in @('nanbeige/Nanbeige4.3-3B', 'qwen2.5:7b', 'qwen2.5:3b', 'llama3.2:3b')) {
         $hit = $installed | Where-Object { $_ -eq $preferred -or $_ -like "$preferred*" } | Select-Object -First 1
         if ($hit) { return $hit }
     }
@@ -41,8 +41,9 @@ function Invoke-Model {
         model    = $script:ModelName
         messages = $messages
         stream   = $false
-        options  = @{ num_ctx = 8192; temperature = 0.4 }
+        options  = @{ num_ctx = 4096; temperature = 0.4; num_predict = 512 }
     }
+    if ($script:ModelName -like 'nanbeige*') { $body.think = $false }
     $json = $body | ConvertTo-Json -Depth 8
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
     try {
@@ -69,7 +70,7 @@ $modelPanel.BackColor = [System.Drawing.Color]::FromArgb(240, 240, 240)
 $form.Controls.Add($modelPanel)
 
 $modelLabel = New-Object System.Windows.Forms.Label
-$modelLabel.Text = "مدل:"
+$modelLabel.Text = "مدل اکتیو:"
 $modelLabel.Location = New-Object System.Drawing.Point(10, 10)
 $modelLabel.AutoSize = $true
 $modelLabel.Font = New-Object System.Drawing.Font("Tahoma", 10, [System.Drawing.FontStyle]::Bold)
