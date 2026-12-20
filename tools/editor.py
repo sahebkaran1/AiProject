@@ -28,7 +28,7 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "online_c
 HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
-ONLINE_TIMEOUT = 30
+ONLINE_TIMEOUT = 90
 PREFERRED_MODELS = (
     "nanbeige/Nanbeige4.3-3B",
     "qwen2.5:7b",
@@ -55,6 +55,11 @@ FILE_TOOL_SYSTEM = (
     "مسیرها را نسبت به پوشهٔ کاری پروژه بنویس؛ مسیر بیرون از پوشهٔ کاری مجاز نیست. "
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
     "اگر کاربر کار روی فایل نخواست، فقط جواب بده."
+)
+
+NATIVE_TOOL_SYSTEM = (
+    "برای کار با فایل یا وب از ابزارهای تعریف‌شده استفاده کن. "
+    "هر ابزار را با آرگومان درست صدا بزن و بعد از دیدن نتیجه، ادامه بده یا جواب نهایی را بنویس."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -401,11 +406,154 @@ def _is_online_error(text):
     return not value or value.startswith("[خطا")
 
 
+_TRANSIENT_ERROR_MARKERS = (
+    "timed out", "timeout", "handshake", "urlopen error", "connection",
+    "remote end closed", "reset by peer", "incomplete read", "temporarily",
+    "bad gateway", "service unavailable", "[خطا 502", "[خطا 503", "[خطا 504",
+)
+
+
+def _is_transient_online_error(text):
+    """True for network or temporary server errors worth one more try."""
+    low = (text or "").lower()
+    if not low.startswith("[خطا"):
+        return False
+    return any(marker in low for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+_ONLINE_TOOL_DEFS = {
+    "read_file": (
+        "Read a text file inside the project folder.",
+        {"path": "File path relative to the project folder."},
+        ["path"],
+    ),
+    "write_file": (
+        "Create a file or replace all of its content inside the project folder.",
+        {"path": "File path relative to the project folder.", "content": "Full new file content."},
+        ["path", "content"],
+    ),
+    "edit_file": (
+        "Replace the first match of old text with new text in a file inside the project folder.",
+        {
+            "path": "File path relative to the project folder.",
+            "old": "Exact old text to find.",
+            "new": "Replacement text.",
+        },
+        ["path", "old", "new"],
+    ),
+    "list_dir": (
+        "List the files and folders of a folder inside the project folder.",
+        {"path": "Folder path relative to the project folder."},
+        ["path"],
+    ),
+    "make_dir": (
+        "Create a folder inside the project folder.",
+        {"path": "Folder path relative to the project folder."},
+        ["path"],
+    ),
+    "search_web": (
+        "Search the web and return a list of results.",
+        {"query": "Search words."},
+        ["query"],
+    ),
+    "fetch_url": (
+        "Download a web page and return its text.",
+        {"url": "Full http or https address."},
+        ["url"],
+    ),
+}
+
+
+def build_online_tool_specs(use_file=False, use_web=False):
+    """Return OpenAI-style tool definitions for the enabled abilities."""
+    names = []
+    if use_file:
+        names.extend(
+            ("read_file", "write_file", "edit_file", "list_dir", "make_dir")
+        )
+    if use_web:
+        names.extend(("search_web", "fetch_url"))
+    specs = []
+    for name in names:
+        desc, properties, required = _ONLINE_TOOL_DEFS[name]
+        specs.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": desc,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            k: {"type": "string", "description": v}
+                            for k, v in properties.items()
+                        },
+                        "required": list(required),
+                    },
+                },
+            }
+        )
+    return specs
+
+
+def _parse_tool_arguments(raw):
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _next_tool_index(tool_acc, tc, fn):
+    """Pick the slot for a streamed tool call chunk without an index."""
+    if not tool_acc:
+        return 0
+    last = max(tool_acc)
+    prev = tool_acc[last]
+    call_id = str(tc.get("id") or "")
+    name = str(fn.get("name") or "")
+    if call_id:
+        starts_new = call_id != prev["id"]
+    elif name:
+        starts_new = prev["arguments"] != "" or (
+            prev["name"] != "" and prev["name"] != name
+        )
+    else:
+        starts_new = False
+    return last + 1 if starts_new else last
+
+
+def _normalize_online_tool_call(item, index=1):
+    """Turn one API tool call into {id, name, arguments, raw}."""
+    if not isinstance(item, dict):
+        return None
+    fn = item.get("function") if isinstance(item.get("function"), dict) else {}
+    name = str(fn.get("name") or item.get("name") or "").strip()
+    if not name:
+        return None
+    raw_args = fn.get("arguments", item.get("arguments", ""))
+    if isinstance(raw_args, (dict, list)):
+        raw_text = json.dumps(raw_args, ensure_ascii=False)
+    else:
+        raw_text = str(raw_args or "")
+    return {
+        "id": str(item.get("id") or ("call_%d" % index)),
+        "name": name,
+        "arguments": _parse_tool_arguments(raw_args),
+        "raw": raw_text,
+    }
+
+
 # Last online provider that actually answered (shown in the top bar).
 LAST_ONLINE_USED = {"name": "", "model": ""}
 
 
-def chat_online_fallback(online, messages, cancel_event, max_tokens=512):
+def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piece=None, tools=None, tool_calls_out=None):
     """Try each enabled provider in file order until one gives an answer."""
     providers = enabled_online_providers(online)
     if not providers:
@@ -415,14 +563,39 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512):
         if cancel_event.is_set():
             return ""
         name = (p.get("name") or p.get("model") or "API").strip()
-        answer = chat_online_messages(
-            p, p.get("model"), messages, cancel_event, max_tokens
-        )
-        if cancel_event.is_set():
-            return ""
-        if not _is_online_error(answer):
+        calls = []
+        answer = ""
+        for attempt in (1, 2):
+            calls = []
+            sent = {"pieces": 0}
+
+            def piece_cb(text):
+                sent["pieces"] += 1
+                if on_piece:
+                    on_piece(text)
+
+            answer = chat_online_messages(
+                p, p.get("model"), messages, cancel_event, max_tokens,
+                on_piece=(piece_cb if on_piece else None), tools=tools,
+                tool_calls_out=calls,
+            )
+            if cancel_event.is_set():
+                return ""
+            if not _is_online_error(answer) or calls:
+                break
+            # Retry once on a temporary network error if no text was shown yet.
+            if (
+                attempt == 1
+                and sent["pieces"] == 0
+                and _is_transient_online_error(answer)
+            ):
+                continue
+            break
+        if not _is_online_error(answer) or calls:
             LAST_ONLINE_USED["name"] = name
             LAST_ONLINE_USED["model"] = (p.get("model") or "").strip()
+            if tool_calls_out is not None:
+                tool_calls_out.extend(calls)
             return answer
         errors.append("%s: %s" % (name, answer or "پاسخ خالی"))
     return (
@@ -440,7 +613,7 @@ def chat_online_once(online, model, prompt, system, cancel_event, max_tokens=512
     return chat_online_messages(online, model, messages, cancel_event, max_tokens)
 
 
-def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
+def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, on_piece=None, tools=None, tool_calls_out=None):
     """Send a message list to an OpenAI-compatible API and return the answer."""
     endpoint = online_endpoint((online or {}).get("base_url", ""))
     model = ((online or {}).get("model") or model or "").strip()
@@ -454,6 +627,8 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
         "temperature": 0.4,
         "max_tokens": max_tokens,
     }
+    if tools:
+        body["tools"] = tools
     headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Accept": "text/event-stream",
@@ -487,9 +662,17 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
             choices = obj.get("choices") or []
             if choices:
                 msg = choices[0].get("message") or {}
+                calls = []
+                for i, item in enumerate(msg.get("tool_calls") or [], 1):
+                    call = _normalize_online_tool_call(item, i)
+                    if call:
+                        calls.append(call)
+                if calls and tool_calls_out is not None:
+                    tool_calls_out.extend(calls)
                 return _content_text(msg.get("content")).strip()
             return ""
 
+        tool_acc = {}
         for raw in resp:
             if cancel_event.is_set():
                 break
@@ -515,8 +698,47 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
             piece = _content_text(delta.get("content"))
             if piece:
                 parts.append(piece)
+                if on_piece:
+                    on_piece(piece)
+            for tc in delta.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                idx = tc.get("index")
+                if not isinstance(idx, int):
+                    idx = _next_tool_index(tool_acc, tc, fn)
+                acc = tool_acc.setdefault(
+                    idx, {"id": "", "name": "", "arguments": ""}
+                )
+                if tc.get("id") and not acc["id"]:
+                    acc["id"] = str(tc["id"])
+                name_piece = str(fn.get("name") or "")
+                if name_piece:
+                    if not acc["name"]:
+                        acc["name"] = name_piece
+                    elif not acc["name"].endswith(name_piece):
+                        acc["name"] += name_piece
+                args = fn.get("arguments")
+                if isinstance(args, (dict, list)):
+                    args = json.dumps(args, ensure_ascii=False)
+                if args:
+                    acc["arguments"] += str(args)
         if cancel_event.is_set():
             return ""
+        if tool_acc and tool_calls_out is not None:
+            for i, (_, acc) in enumerate(sorted(tool_acc.items()), 1):
+                call = _normalize_online_tool_call(
+                    {
+                        "id": acc["id"],
+                        "function": {
+                            "name": acc["name"],
+                            "arguments": acc["arguments"],
+                        },
+                    },
+                    i,
+                )
+                if call:
+                    tool_calls_out.append(call)
         return "".join(parts).strip()
     except urllib.error.HTTPError as exc:
         if cancel_event.is_set():
@@ -550,10 +772,18 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
                 pass
 
 
-def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
-    """Send a message list to Ollama or an online API. Returns the answer text."""
+def chat_messages(model, messages, cancel_event, max_tokens=512, online=None, on_piece=None, tools=None, tool_calls_out=None):
+    """Send a message list to Ollama or an online API. Returns the answer text.
+
+    When on_piece is given, it is called with each new text piece as it arrives.
+    For online APIs, tools are API tool definitions and any tool calls are added
+    to tool_calls_out.
+    """
     if online:
-        return chat_online_fallback(online, messages, cancel_event, max_tokens)
+        return chat_online_fallback(
+            online, messages, cancel_event, max_tokens, on_piece=on_piece,
+            tools=tools, tool_calls_out=tool_calls_out,
+        )
 
     body = {
         "model": model,
@@ -593,6 +823,8 @@ def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
             piece = (obj.get("message") or {}).get("content") or ""
             if piece:
                 parts.append(piece)
+                if on_piece:
+                    on_piece(piece)
                 if obj.get("done"):
                     break
         if cancel_event.is_set():
@@ -647,6 +879,18 @@ def parse_tool_calls(text):
 def strip_tool_blocks(text):
     text = TOOL_BLOCK_RE.sub("", text or "")
     return ALT_TOOL_RE.sub("", text).strip()
+
+
+def stream_visible_text(raw):
+    """Return the part of a streaming reply that can be shown to the user.
+
+    Tool blocks are hidden, including an opening block still being streamed.
+    """
+    clean = strip_tool_blocks(raw or "")
+    pos = clean.rfind("[[")
+    if pos != -1:
+        clean = clean[:pos]
+    return clean.rstrip()
 
 
 # ---------- file tools ----------
@@ -1938,16 +2182,90 @@ class EditorApp:
         )
         body.pack(fill="x", pady=(2, 0))
         self._chat_wrap_labels.append((body, kind))
-        menu = self._chat_menu(text)
-        for widget in (outer, card, head, body):
+        handle = {
+            "body": body,
+            "text": text,
+            "widgets": (outer, card, head, body),
+            "menu": self._chat_menu(text),
+        }
+        for widget in handle["widgets"]:
             self._bind_chat_wheel(widget)
             widget.bind(
-                "<Button-3>", lambda e, m=menu: self._show_chat_menu(m, e)
+                "<Button-3>", lambda e, h=handle: self._show_chat_menu(h["menu"], e)
             )
         self._set_chat_wrap()
         self.chat_canvas.update_idletasks()
         self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
         self.chat_canvas.yview_moveto(1.0)
+        return handle
+
+    def update_stream_chat(self, handle, text):
+        """Replace the text of a streaming chat bubble."""
+        handle["text"] = text
+        handle["body"].configure(text=text)
+        self.chat_canvas.update_idletasks()
+        self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
+        self.chat_canvas.yview_moveto(1.0)
+
+    def finish_stream_chat(self, handle, text):
+        """Set the final text of a streaming chat bubble and refresh its menu."""
+        handle["menu"] = self._chat_menu(text)
+        self.update_stream_chat(handle, text)
+
+    def _stream_writer(self, role="مدل"):
+        """Return (on_piece, close) callbacks that draw one streaming bubble."""
+        state = {"handle": None, "raw": "", "pending": False, "closed": False}
+
+        def visible():
+            return stream_visible_text(state["raw"])
+
+        def push():
+            state["pending"] = False
+            text = visible()
+            if state["handle"] is None:
+                state["handle"] = self.append_chat(role, text)
+            else:
+                self.update_stream_chat(state["handle"], text)
+
+        def on_piece(piece):
+            if not piece or state["closed"]:
+                return
+            state["raw"] += piece
+            if not state["pending"]:
+                state["pending"] = True
+                try:
+                    self.root.after(0, push)
+                except Exception:
+                    state["pending"] = False
+
+        def close(final=None, empty=None):
+            if state["closed"]:
+                return state["handle"]
+            state["closed"] = True
+            text = visible() if final is None else final
+            if not text:
+                if not empty:
+                    return None
+                text = empty
+            done = threading.Event()
+
+            def flush():
+                try:
+                    if state["handle"] is None:
+                        state["handle"] = self.append_chat(role, text)
+                    else:
+                        self.finish_stream_chat(state["handle"], text)
+                finally:
+                    done.set()
+
+            try:
+                self.root.after(0, flush)
+                done.wait(5)
+            except Exception:
+                pass
+            return state["handle"]
+
+        return on_piece, close
 
     def append_step(self, text, status):
         prefix, _ = STEP_STYLES.get(status, ("     ", "#000000"))
@@ -2549,7 +2867,10 @@ class EditorApp:
                 ok, result = False, err
             elif tool in WRITE_TOOLS and not self._ask_approval(tool, target, call, cancel):
                 ok = False
-                result = "[خطا: فایل تغییر نکرد؛ کاربر اجازه نداد.]"
+                if cancel.is_set():
+                    result = "[خطا: فایل تغییر نکرد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: فایل تغییر نکرد؛ کاربر اجازه نداد.]"
             else:
                 ok, result = execute_file_tool(call, BASE_DIR)
         self.root.after(
@@ -2563,26 +2884,82 @@ class EditorApp:
         self.root.after(0, lambda: self.append_chat(chat_role, short))
         return result
 
-    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None, use_file=None, use_web=None):
+    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None, use_file=None, use_web=None, on_piece=None):
         """Ask the model and run any approved file/web tool calls in a loop."""
         if use_file is None:
             use_file = bool(self.file_access_var.get())
         if use_web is None:
             use_web = bool(self.web_access_var.get())
         use_tools = use_file or use_web
+        native_tools = build_online_tool_specs(use_file, use_web) if online else []
         sys_text = self._system_with_skills(system)
-        if use_file:
-            sys_text += "\n\n" + FILE_TOOL_SYSTEM
-        if use_web:
-            sys_text += "\n\n" + WEB_TOOL_SYSTEM
+        if native_tools:
+            sys_text += "\n\n" + NATIVE_TOOL_SYSTEM
+        else:
+            if use_file:
+                sys_text += "\n\n" + FILE_TOOL_SYSTEM
+            if use_web:
+                sys_text += "\n\n" + WEB_TOOL_SYSTEM
         messages = build_messages(sys_text, prompt, history)
         answer = ""
-        for _ in range(max_rounds):
+        finished = False
+        for round_no in range(max_rounds):
             if cancel.is_set():
                 break
-            answer = chat_messages(model, messages, cancel, max_tokens=1024, online=online)
+            api_calls = []
+            answer = chat_messages(
+                model, messages, cancel, max_tokens=1024, online=online, on_piece=on_piece,
+                tools=native_tools or None,
+                tool_calls_out=api_calls if native_tools else None,
+            )
             if cancel.is_set():
                 break
+            if native_tools:
+                if not api_calls:
+                    finished = True
+                    break
+                if answer and on_piece:
+                    # Keep the model's short note before its tool calls readable.
+                    on_piece("\n\n")
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": answer or "",
+                        "tool_calls": [
+                            {
+                                "id": c["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": c["name"],
+                                    "arguments": c["raw"] or "{}",
+                                },
+                            }
+                            for c in api_calls
+                        ],
+                    }
+                )
+                for c in api_calls:
+                    if cancel.is_set():
+                        break
+                    tool = str(c["name"] or "").strip()
+                    allowed = (tool in WEB_LABELS and use_web) or (
+                        tool in TOOL_LABELS and use_file
+                    )
+                    if not allowed:
+                        result = "[خطا: این ابزار اجازه ندارد: %s]" % tool
+                    elif not isinstance(c.get("arguments"), dict):
+                        result = "[خطا: آرگومان‌های ابزار قابل خواندن نیست.]"
+                    else:
+                        call = dict(c["arguments"])
+                        call["tool"] = tool
+                        result = self._handle_tool(call, cancel)
+                    messages.append(
+                        {"role": "tool", "tool_call_id": c["id"], "content": result}
+                    )
+                if cancel.is_set():
+                    break
+                continue
+            finished = True
             calls = parse_tool_calls(answer) if use_tools else []
             if not calls:
                 break
@@ -2608,7 +2985,9 @@ class EditorApp:
                     + "\n\nادامه بده یا جواب نهایی را بنویس.",
                 }
             )
-        return strip_tool_blocks(answer) if use_tools else answer
+        if native_tools and not finished and not cancel.is_set():
+            answer = "[خطا: مدل بعد از %d دور پاسخ نهایی نداد.]" % max_rounds
+        return strip_tool_blocks(answer) if (use_tools and not native_tools) else answer
 
     def _system_with_skills(self, system):
         """Add the text of enabled skills to the system prompt."""
@@ -2627,19 +3006,20 @@ class EditorApp:
             ),
         )
 
+        on_piece, close = self._stream_writer("مدل")
         answer = self._answer_with_tools(
             msg, DIRECT_SYSTEM, model, online, cancel, history=history,
-            use_file=use_file, use_web=use_web,
+            use_file=use_file, use_web=use_web, on_piece=on_piece,
         )
 
         if cancel.is_set():
-            self.root.after(0, lambda: self.append_chat("مدل", "[متوقف شد]"))
+            close(empty="[متوقف شد]")
             self.root.after(0, lambda: self.append_step("متوقف شد", "error"))
             return
 
         if answer and not answer.startswith("[خطا"):
             self._add_history("assistant", answer)
-        self.root.after(0, lambda: self.append_chat("مدل", answer or "[پاسخ خالی]"))
+        close(final=answer or "[پاسخ خالی]")
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
         self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
@@ -2658,15 +3038,19 @@ class EditorApp:
         plan_messages = build_messages(
             self._system_with_skills(PLAN_SYSTEM), plan_prompt, history
         )
-        plan = chat_messages(model, plan_messages, cancel, online=online)
+        plan_piece, plan_close = self._stream_writer("مدل")
+        plan = chat_messages(
+            model, plan_messages, cancel, online=online, on_piece=plan_piece
+        )
 
         if cancel.is_set():
+            plan_close()
             self.root.after(0, lambda: self.append_chat("مدل", "[متوقف شد]"))
             self.root.after(0, lambda: self.append_step("متوقف شد", "error"))
             return
 
         steps = parse_steps(plan) or [msg]
-        self.root.after(0, lambda: self.append_chat("مدل", "برنامه: " + plan))
+        plan_close(final="برنامه: " + plan)
         self.root.after(0, lambda: self.show_plan_steps(steps))
 
         results = []
@@ -2690,12 +3074,14 @@ class EditorApp:
                 "این مرحله را انجام بده و نتیجه را بنویس."
                 % (i, total, step, msg, "\n".join(results))
             )
+            step_piece, step_close = self._stream_writer("مدل")
             result = self._answer_with_tools(
                 exec_prompt, STEP_SYSTEM, model, online, cancel, history=history,
-                use_file=use_file, use_web=use_web,
+                use_file=use_file, use_web=use_web, on_piece=step_piece,
             )
 
             if cancel.is_set():
+                step_close()
                 break
 
             entry = "مرحله %d: %s" % (i, result)
@@ -2705,9 +3091,7 @@ class EditorApp:
             self.root.after(
                 0, lambda step=step: self.append_step("انجام شد: " + step, "done")
             )
-            self.root.after(
-                0, lambda i=i, result=result: self.append_chat("مدل", "مرحله %d: %s" % (i, result))
-            )
+            step_close(final=entry)
 
         if saved:
             self._add_history("assistant", "\n".join(saved))
