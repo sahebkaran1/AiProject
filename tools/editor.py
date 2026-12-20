@@ -56,6 +56,18 @@ FILE_TOOL_SYSTEM = (
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
+TOOL_NAMES = (
+    "search_web", "fetch_url", "read_file", "write_file",
+    "edit_file", "list_dir", "make_dir",
+)
+ALT_TOOL_RE = re.compile(
+    r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
+)
+ARG_NAME = {
+    "search_web": "query", "fetch_url": "url",
+    "read_file": "path", "write_file": "path", "edit_file": "path",
+    "list_dir": "path", "make_dir": "path",
+}
 
 WEB_TOOL_SYSTEM = (
     "شما به اینترنت دسترسی دارید. "
@@ -88,12 +100,151 @@ MAX_READ_CHARS = 20000
 MAX_WRITE_CHARS = 2000000
 
 
+# ---------- cancellable HTTP registry ----------
+_ACTIVE_RESPONSES = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _register_response(resp):
+    if resp is None:
+        return
+    with _ACTIVE_LOCK:
+        _ACTIVE_RESPONSES.add(resp)
+
+
+def _unregister_response(resp):
+    if resp is None:
+        return
+    with _ACTIVE_LOCK:
+        _ACTIVE_RESPONSES.discard(resp)
+
+
+def _close_response(resp):
+    """Close an HTTP response and its underlying socket."""
+    if resp is None:
+        return
+    try:
+        fp = getattr(resp, "fp", None)
+        raw = getattr(fp, "raw", None) if fp is not None else None
+        sock = getattr(raw, "_sock", None) if raw is not None else None
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        if raw is not None:
+            try:
+                raw.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        resp.close()
+    except Exception:
+        pass
+    try:
+        if hasattr(resp, "_close_conn"):
+            resp._close_conn()
+    except Exception:
+        pass
+
+
+def _cancellable_urlopen(req, timeout, cancel_event, context=None):
+    """Run urlopen in a worker thread so Stop can abandon a connect hang.
+
+    Returns the response, or None if cancelled. Raises on other errors.
+    """
+    if cancel_event is None:
+        return urllib.request.urlopen(req, timeout=timeout, context=context)
+
+    result = {"resp": None, "exc": None}
+    done = threading.Event()
+
+    def worker():
+        try:
+            if cancel_event.is_set():
+                return
+            resp = urllib.request.urlopen(req, timeout=timeout, context=context)
+            if cancel_event.is_set():
+                _close_response(resp)
+                return
+            result["resp"] = resp
+            _register_response(resp)
+        except Exception as exc:
+            result["exc"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    while not done.wait(0.1):
+        if cancel_event.is_set():
+            return None
+    if cancel_event.is_set():
+        if result["resp"] is not None:
+            _unregister_response(result["resp"])
+            _close_response(result["resp"])
+        return None
+    if result["exc"] is not None:
+        raise result["exc"]
+    return result["resp"]
+
+
+def close_active_responses():
+    """Close every HTTP response that is currently being read.
+
+    Used by the Stop button so a blocked read returns at once instead of
+    waiting for the network timeout. Closing the underlying socket is needed
+    because closing the response object alone does not unblock a read on
+    Windows.
+    """
+    with _ACTIVE_LOCK:
+        items = list(_ACTIVE_RESPONSES)
+        _ACTIVE_RESPONSES.clear()
+    for resp in items:
+        # Close the underlying socket first so a blocked read unblocks.
+        try:
+            fp = getattr(resp, "fp", None)
+            raw = getattr(fp, "raw", None) if fp is not None else None
+            sock = getattr(raw, "_sock", None) if raw is not None else None
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+            if raw is not None:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            resp.close()
+        except Exception:
+            pass
+        try:
+            if hasattr(resp, "_close_conn"):
+                resp._close_conn()
+        except Exception:
+            pass
+
+
 # ---------- model helpers ----------
 def get_installed_models():
     req = urllib.request.Request(BASE + "/api/tags")
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    resp = urllib.request.urlopen(req, timeout=10)
+    _register_response(resp)
+    try:
         data = json.loads(resp.read().decode("utf-8"))
-    return [m["name"] for m in data.get("models", [])]
+        return [m["name"] for m in data.get("models", [])]
+    finally:
+        _unregister_response(resp)
+        try:
+            resp.close()
+        except Exception:
+            pass
 
 
 def resolve_model_name(wanted, installed):
@@ -131,10 +282,11 @@ def _clean_provider(item, fallback_name=""):
 
 def normalize_online_config(data):
     """Accept the new providers list and the old single-provider file."""
-    cfg = {"use_online": False, "providers": []}
+    cfg = {"use_online": False, "providers": [], "local_model": ""}
     if not isinstance(data, dict):
         return cfg
     cfg["use_online"] = bool(data.get("use_online"))
+    cfg["local_model"] = str(data.get("local_model") or "").strip()
     items = data.get("providers")
     if isinstance(items, list):
         for item in items:
@@ -175,6 +327,7 @@ def save_online_config(cfg, quiet=False):
         data = {
             "use_online": bool((cfg or {}).get("use_online")),
             "providers": providers,
+            "local_model": str((cfg or {}).get("local_model") or "").strip(),
         }
         tmp_path = CONFIG_PATH + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -302,52 +455,57 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
     req = urllib.request.Request(endpoint, data=data, headers=headers, method="POST")
 
     parts = []
+    resp = None
     try:
-        with urllib.request.urlopen(req, timeout=ONLINE_TIMEOUT, context=_ssl_context()) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if "application/json" in ctype and "event-stream" not in ctype:
-                raw = resp.read().decode("utf-8", errors="replace")
-                if cancel_event.is_set():
-                    return ""
-                try:
-                    obj = json.loads(raw)
-                except ValueError:
-                    return "[خطا: پاسخ API قابل خواندن نیست.]"
-                if obj.get("error"):
-                    err = obj["error"]
-                    msg = err.get("message") if isinstance(err, dict) else str(err)
-                    return "[خطا: " + str(msg) + "]"
-                choices = obj.get("choices") or []
-                if choices:
-                    msg = choices[0].get("message") or {}
-                    return _content_text(msg.get("content")).strip()
+        resp = _cancellable_urlopen(req, ONLINE_TIMEOUT, cancel_event, context=_ssl_context())
+        if resp is None:
+            return ""
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "application/json" in ctype and "event-stream" not in ctype:
+            raw = resp.read().decode("utf-8", errors="replace")
+            if cancel_event.is_set():
                 return ""
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                return "[خطا: پاسخ API قابل خواندن نیست.]"
+            if obj.get("error"):
+                err = obj["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                return "[خطا: " + str(msg) + "]"
+            choices = obj.get("choices") or []
+            if choices:
+                msg = choices[0].get("message") or {}
+                return _content_text(msg.get("content")).strip()
+            return ""
 
-            for raw in resp:
-                if cancel_event.is_set():
-                    break
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if line.startswith("data:"):
-                    line = line[5:].strip()
-                if line == "[DONE]":
-                    break
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if obj.get("error"):
-                    err = obj["error"]
-                    msg = err.get("message") if isinstance(err, dict) else str(err)
-                    return "[خطا: " + str(msg) + "]"
-                choices = obj.get("choices") or []
-                if not choices:
-                    continue
-                delta = (choices[0] or {}).get("delta") or {}
-                piece = _content_text(delta.get("content"))
-                if piece:
-                    parts.append(piece)
+        for raw in resp:
+            if cancel_event.is_set():
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                line = line[5:].strip()
+            if line == "[DONE]":
+                break
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("error"):
+                err = obj["error"]
+                msg = err.get("message") if isinstance(err, dict) else str(err)
+                return "[خطا: " + str(msg) + "]"
+            choices = obj.get("choices") or []
+            if not choices:
+                continue
+            delta = (choices[0] or {}).get("delta") or {}
+            piece = _content_text(delta.get("content"))
+            if piece:
+                parts.append(piece)
+        if cancel_event.is_set():
+            return ""
         return "".join(parts).strip()
     except urllib.error.HTTPError as exc:
         if cancel_event.is_set():
@@ -372,6 +530,13 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512):
         if cancel_event.is_set():
             return ""
         return "[خطا: " + str(exc) + "]"
+    finally:
+        _unregister_response(resp)
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
@@ -397,54 +562,80 @@ def chat_messages(model, messages, cancel_event, max_tokens=512, online=None):
     )
 
     parts = []
+    resp = None
     try:
-        with urllib.request.urlopen(req, timeout=3600) as resp:
-            for raw in resp:
-                if cancel_event.is_set():
-                    break
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                if obj.get("error"):
-                    return "[خطا: " + str(obj["error"]) + "]"
-                piece = (obj.get("message") or {}).get("content") or ""
-                if piece:
-                    parts.append(piece)
+        resp = _cancellable_urlopen(req, 3600, cancel_event)
+        if resp is None:
+            return ""
+        for raw in resp:
+            if cancel_event.is_set():
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("error"):
+                return "[خطا: " + str(obj["error"]) + "]"
+            piece = (obj.get("message") or {}).get("content") or ""
+            if piece:
+                parts.append(piece)
                 if obj.get("done"):
                     break
+        if cancel_event.is_set():
+            return ""
         return "".join(parts).strip()
     except Exception as exc:
         if cancel_event.is_set():
             return ""
         return "[خطا: " + str(exc) + "]"
+    finally:
+        _unregister_response(resp)
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 # ---------- tool blocks ----------
+def _json_block(raw):
+    raw = (raw or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
 def parse_tool_calls(text):
     """Find file/web tool blocks in model text and return call dicts."""
     calls = []
     for match in TOOL_BLOCK_RE.finditer(text or ""):
-        raw = match.group(2).strip()
-        if raw.startswith("```"):
-            raw = re.sub(r"^```[a-zA-Z]*\s*", "", raw)
-            raw = re.sub(r"\s*```$", "", raw)
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            continue
+        obj = _json_block(match.group(2))
         items = obj if isinstance(obj, list) else [obj]
         for item in items:
             if isinstance(item, dict) and item.get("tool"):
                 calls.append(item)
+    # Models sometimes write [[FETCH_URL]]{...}[[/FETCH_URL]] instead.
+    for match in ALT_TOOL_RE.finditer(text or ""):
+        tool = match.group(1).lower()
+        raw = match.group(2).strip()
+        obj = _json_block(raw)
+        if not isinstance(obj, dict):
+            obj = {ARG_NAME[tool]: raw} if raw else {}
+        obj["tool"] = tool
+        calls.append(obj)
     return calls
 
 
 def strip_tool_blocks(text):
-    return TOOL_BLOCK_RE.sub("", text or "").strip()
+    text = TOOL_BLOCK_RE.sub("", text or "")
+    return ALT_TOOL_RE.sub("", text).strip()
 
 
 # ---------- file tools ----------
@@ -537,7 +728,7 @@ def execute_file_tool(call, base_dir):
 
 
 # ---------- web tools ----------
-def _http_get(url, timeout=20):
+def _http_get(url, timeout=20, cancel_event=None):
     req = urllib.request.Request(
         url,
         headers={
@@ -546,8 +737,14 @@ def _http_get(url, timeout=20):
             "Accept-Language": "fa,en;q=0.8",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+    resp = _cancellable_urlopen(req, timeout, cancel_event, context=_ssl_context())
+    if resp is None:
+        return ""
+    try:
         return resp.read(800000).decode("utf-8", errors="replace")
+    finally:
+        _unregister_response(resp)
+        _close_response(resp)
 
 
 def _strip_html(text):
@@ -557,10 +754,10 @@ def _strip_html(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _search_web(query):
+def _search_web(query, cancel_event=None):
     """Search Bing (RSS output, no key) and return numbered results."""
     url = "https://www.bing.com/search?format=rss&q=" + urllib.parse.quote_plus(query)
-    root = ET.fromstring(_http_get(url))
+    root = ET.fromstring(_http_get(url, cancel_event=cancel_event))
     lines = []
     for i, item in enumerate(root.findall(".//item")[:8], 1):
         title = _strip_html(item.findtext("title") or "")
@@ -572,17 +769,17 @@ def _search_web(query):
     return "نتیجه‌های جست‌وجوی «%s»:\n%s" % (query, "\n".join(lines))
 
 
-def _fetch_url(url):
+def _fetch_url(url, cancel_event=None):
     """Download a page and return its text."""
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
-    raw = _http_get(url)
+    raw = _http_get(url, cancel_event=cancel_event)
     head = raw[:3000].lower()
     text = _strip_html(raw) if ("<html" in head or "<body" in head) else raw.strip()
     return text[:MAX_WEB_CHARS] or "(صفحه متنی نداشت)"
 
 
-def execute_web_tool(call):
+def execute_web_tool(call, cancel_event=None):
     """Run one web tool. Returns (ok, message)."""
     tool = str(call.get("tool") or "").strip()
     target = str(call.get("url") or call.get("query") or "").strip()
@@ -592,9 +789,9 @@ def execute_web_tool(call):
         return False, "[خطا: فقط نشانی http و https مجاز است.]"
     try:
         if tool == "search_web":
-            return True, _search_web(target)
+            return True, _search_web(target, cancel_event)
         if tool == "fetch_url":
-            return True, "محتوای صفحه %s:\n%s" % (target, _fetch_url(target))
+            return True, "محتوای صفحه %s:\n%s" % (target, _fetch_url(target, cancel_event))
         return False, "[خطا: ابزار وب ناشناخته: %s]" % tool
     except Exception as exc:
         return False, "[خطا: %s]" % exc
@@ -984,10 +1181,10 @@ def build_messages(system, prompt, history=None):
 
 # ---------- UI ----------
 STEP_STYLES = {
-    "pending": ("[...] ", "#808080"),
-    "running": ("[>>] ", "#cc7a00"),
-    "done": ("[OK] ", "#006400"),
-    "error": ("[!!] ", "#cc0000"),
+    "pending": ("• ", "#9ca3af"),
+    "running": ("▶ ", "#d97706"),
+    "done": ("✔ ", "#16a34a"),
+    "error": ("✖ ", "#dc2626"),
 }
 
 
@@ -1006,53 +1203,78 @@ class EditorApp:
 
         self._build_ui()
         self._load_models()
-        for item in self.history:
-            role = "شما" if item.get("role") == "user" else "مدل"
-            self.append_chat(role, item.get("content", ""))
-
-        self.append_chat(
-            "مدل",
-            "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
-            "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
-            "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
-            "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
-            "برای توقف، دکمه «توقف» را بزنید.",
-        )
+        self._render_history()
         if self.online_var.get():
             self._set_status("آماده - آنلاین", "#006400")
         self.input_text.focus_set()
 
+    def _render_history(self):
+        """Draw old messages in small batches so the window never freezes."""
+        items = list(self.history)
+
+        def append_welcome():
+            self.append_chat(
+                "مدل",
+                "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
+                "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
+                "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
+                "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
+                "برای توقف، دکمه «توقف» را بزنید.",
+            )
+
+        def step(start=0):
+            if start >= len(items):
+                append_welcome()
+                return
+            for item in items[start:start + 8]:
+                role = "شما" if item.get("role") == "user" else "مدل"
+                self.append_chat(role, item.get("content", ""))
+            self.root.after(1, lambda: step(start + 8))
+
+        if not items:
+            append_welcome()
+        else:
+            self.root.after(1, step)
+
     # ----- layout -----
     def _build_ui(self):
-        # top bar: model selector + status
-        top = tk.Frame(self.root, bg="#f0f0f0", height=42)
+        # top bar: active model label + options + status
+        top = tk.Frame(self.root, bg="#ffffff", height=46)
         top.pack(side="top", fill="x")
         top.pack_propagate(False)
 
-        tk.Label(
-            top, text="مدل اکتیو:", bg="#f0f0f0", font=("Tahoma", 10, "bold")
-        ).pack(side="right", padx=(10, 4))
+        self.active_model_label = tk.Label(
+            top,
+            text="مدل اکتیو: -",
+            bg="#ffffff",
+            fg="#111827",
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+        )
+        self.active_model_label.pack(side="right", padx=(14, 6))
 
-        self.model_var = tk.StringVar()
-        try:
-            self.model_combo = ttk.Combobox(
-                top,
-                textvariable=self.model_var,
-                state="readonly",
-                width=30,
-                font=("Tahoma", 10),
-                justify="right",
-            )
-        except tk.TclError:
-            self.model_combo = ttk.Combobox(
-                top,
-                textvariable=self.model_var,
-                state="readonly",
-                width=30,
-                font=("Tahoma", 10),
-            )
-        self.model_combo.pack(side="right", padx=4, pady=8)
-        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_selected)
+        bar_btn = dict(
+            font=("Tahoma", 9),
+            bg="#f3f4f6",
+            fg="#111827",
+            activebackground="#e5e7eb",
+            activeforeground="#111827",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        )
+        bar_check = dict(
+            bg="#ffffff",
+            activebackground="#ffffff",
+            fg="#374151",
+            selectcolor="#ffffff",
+            font=("Tahoma", 9),
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
 
         online_ready = bool(
             self.online_config.get("use_online")
@@ -1062,37 +1284,33 @@ class EditorApp:
         self.online_btn = tk.Button(
             top,
             text="تنظیمات API",
-            font=("Tahoma", 9),
             command=self.open_online_settings,
+            **bar_btn,
         )
-        self.online_btn.pack(side="right", padx=(4, 2), pady=6)
+        self.online_btn.pack(side="right", padx=(4, 2), pady=8)
         self.online_check = tk.Checkbutton(
             top,
             text="استفاده از AI آنلاین",
             variable=self.online_var,
-            bg="#f0f0f0",
-            activebackground="#f0f0f0",
-            font=("Tahoma", 9),
             command=self._on_toggle_online,
+            **bar_check,
         )
         self.online_check.pack(side="right", padx=(2, 4), pady=8)
         self.skills_btn = tk.Button(
             top,
             text="مهارت‌ها",
-            font=("Tahoma", 9),
             command=self.open_skills_dialog,
+            **bar_btn,
         )
-        self.skills_btn.pack(side="right", padx=(4, 2), pady=6)
+        self.skills_btn.pack(side="right", padx=(4, 2), pady=8)
 
         self.file_access_var = tk.BooleanVar(value=False)
         self.file_access_check = tk.Checkbutton(
             top,
             text="اجازه دسترسی به فایل‌ها",
             variable=self.file_access_var,
-            bg="#f0f0f0",
-            activebackground="#f0f0f0",
-            font=("Tahoma", 9),
             command=self._on_toggle_file_access,
+            **bar_check,
         )
         self.file_access_check.pack(side="right", padx=(2, 4), pady=8)
 
@@ -1101,21 +1319,25 @@ class EditorApp:
             top,
             text="اجازه دسترسی به وب",
             variable=self.web_access_var,
-            bg="#f0f0f0",
-            activebackground="#f0f0f0",
-            font=("Tahoma", 9),
             command=self._on_toggle_web_access,
+            **bar_check,
         )
         self.web_access_check.pack(side="right", padx=(2, 4), pady=8)
 
         self.status_label = tk.Label(
-            top, text="آماده", fg="#006400", bg="#f0f0f0", font=("Tahoma", 9)
+            top,
+            text="آماده",
+            fg="#16a34a",
+            bg="#ffffff",
+            font=("Tahoma", 9, "bold"),
         )
-        self.status_label.pack(side="left", padx=10)
+        self.status_label.pack(side="left", padx=14)
+        tk.Frame(self.root, bg="#e5e7eb", height=1).pack(side="top", fill="x")
 
         # bottom input area
-        input_frame = tk.Frame(self.root, height=84)
-        input_frame.pack(side="bottom", fill="x")
+        tk.Frame(self.root, bg="#e5e7eb", height=1).pack(side="bottom", fill="x")
+        input_frame = tk.Frame(self.root, height=84, bg="#ffffff")
+        input_frame.pack(side="bottom", fill="x", padx=10, pady=(8, 10))
         input_frame.pack_propagate(False)
 
         self.btn_send = tk.Button(
@@ -1123,6 +1345,14 @@ class EditorApp:
             text="ارسال",
             width=8,
             font=("Tahoma", 10, "bold"),
+            bg="#4f46e5",
+            fg="#ffffff",
+            activebackground="#4338ca",
+            activeforeground="#ffffff",
+            disabledforeground="#c7d2fe",
+            relief="flat",
+            bd=0,
+            cursor="hand2",
             command=self.send_chat,
         )
         self.btn_send.pack(side="left", fill="y")
@@ -1131,21 +1361,68 @@ class EditorApp:
             input_frame,
             text="توقف",
             width=7,
-            font=("Tahoma", 10),
-            bg="#ffc8c8",
-            activebackground="#ffb0b0",
+            font=("Tahoma", 10, "bold"),
+            bg="#fee2e2",
+            fg="#b91c1c",
+            activebackground="#fecaca",
+            activeforeground="#b91c1c",
+            disabledforeground="#fca5a5",
+            relief="flat",
+            bd=0,
+            cursor="hand2",
             state="disabled",
             command=self.stop,
         )
-        self.btn_stop.pack(side="left", fill="y", padx=(4, 0))
+        self.btn_stop.pack(side="left", fill="y", padx=(6, 0))
+
+        tk.Label(
+            input_frame,
+            text="مدل:",
+            bg="#ffffff",
+            fg="#374151",
+            font=("Tahoma", 9),
+        ).pack(side="right", padx=(8, 2))
+        self.model_var = tk.StringVar()
+        try:
+            self.model_combo = ttk.Combobox(
+                input_frame,
+                textvariable=self.model_var,
+                state="readonly",
+                width=24,
+                font=("Tahoma", 9),
+                justify="right",
+            )
+        except tk.TclError:
+            self.model_combo = ttk.Combobox(
+                input_frame,
+                textvariable=self.model_var,
+                state="readonly",
+                width=24,
+                font=("Tahoma", 9),
+            )
+        self.model_combo.pack(side="right", padx=(0, 8))
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_selected)
 
         input_box_frame = tk.Frame(input_frame)
         input_box_frame.pack(side="left", fill="both", expand=True, padx=(6, 0))
 
         self.input_text = tk.Text(
-            input_box_frame, height=4, font=("Tahoma", 11), wrap="word", undo=True
+            input_box_frame,
+            height=4,
+            font=("Tahoma", 11),
+            wrap="word",
+            undo=True,
+            bg="#ffffff",
+            fg="#111827",
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+            padx=8,
+            pady=6,
         )
-        input_sb = tk.Scrollbar(input_box_frame, command=self.input_text.yview)
+        input_sb = ttk.Scrollbar(
+            input_box_frame, orient="vertical", command=self.input_text.yview
+        )
         self.input_text.configure(yscrollcommand=input_sb.set)
         input_sb.pack(side="right", fill="y")
         self.input_text.pack(side="left", fill="both", expand=True)
@@ -1180,84 +1457,90 @@ class EditorApp:
         self.paned = tk.PanedWindow(
             self.root,
             orient=tk.HORIZONTAL,
-            sashrelief=tk.RAISED,
-            sashwidth=4,
-            bg="#dddddd",
+            sashrelief=tk.FLAT,
+            sashwidth=5,
+            bg="#e5e7eb",
             bd=0,
         )
         self.paned.pack(fill="both", expand=True)
 
         # steps panel
-        self.steps_panel = tk.Frame(self.paned)
+        self.steps_panel = tk.Frame(self.paned, bg="#fafafa")
+        steps_header = tk.Frame(self.steps_panel, bg="#fafafa")
+        steps_header.pack(side="top", fill="x", padx=12, pady=(8, 4))
         tk.Label(
-            self.steps_panel,
+            steps_header,
             text="مراحل کار",
-            font=("Tahoma", 9, "bold"),
+            bg="#fafafa",
+            fg="#111827",
+            font=("Tahoma", 10, "bold"),
             anchor="e",
-        ).pack(side="top", fill="x", padx=4, pady=(2, 0))
+        ).pack(side="right")
 
-        steps_text_frame = tk.Frame(self.steps_panel)
+        steps_text_frame = tk.Frame(self.steps_panel, bg="#fafafa")
         steps_text_frame.pack(side="top", fill="both", expand=True)
         self.steps_text = tk.Text(
             steps_text_frame,
-            font=("Tahoma", 10),
+            font=("Tahoma", 9),
             wrap="word",
-            bg="#f5f5ff",
+            bg="#fafafa",
+            fg="#374151",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=10,
+            pady=4,
+            spacing1=3,
+            spacing3=3,
+            cursor="arrow",
             state="disabled",
         )
-        steps_sb = tk.Scrollbar(steps_text_frame, command=self.steps_text.yview)
+        steps_sb = ttk.Scrollbar(
+            steps_text_frame, orient="vertical", command=self.steps_text.yview
+        )
         self.steps_text.configure(yscrollcommand=steps_sb.set)
         steps_sb.pack(side="right", fill="y")
         self.steps_text.pack(side="left", fill="both", expand=True)
         for status, (_, color) in STEP_STYLES.items():
             self.steps_text.tag_configure(
-                status, foreground=color, font=("Tahoma", 10, "bold"), justify="right"
+                status, foreground=color, font=("Tahoma", 9, "bold"), justify="right"
             )
 
         # chat panel
-        self.chat_panel = tk.Frame(self.paned)
+        self.chat_panel = tk.Frame(self.paned, bg="#ffffff")
+        header = tk.Frame(self.chat_panel, bg="#ffffff")
+        header.pack(side="top", fill="x", padx=14, pady=(6, 4))
         tk.Label(
-            self.chat_panel,
-            text="چت",
-            font=("Tahoma", 9, "bold"),
+            header,
+            text="گفتگو",
+            bg="#ffffff",
+            fg="#111827",
+            font=("Tahoma", 10, "bold"),
             anchor="e",
-        ).pack(side="top", fill="x", padx=4, pady=(2, 0))
+        ).pack(side="right")
 
-        chat_text_frame = tk.Frame(self.chat_panel)
-        chat_text_frame.pack(side="top", fill="both", expand=True)
-        self.chat_text = tk.Text(
-            chat_text_frame,
-            font=("Tahoma", 11),
-            wrap="word",
-            bg="#fafafa",
-            state="disabled",
+        chat_body = tk.Frame(self.chat_panel, bg="#ffffff")
+        chat_body.pack(side="top", fill="both", expand=True)
+        self.chat_canvas = tk.Canvas(
+            chat_body, bg="#ffffff", highlightthickness=0, bd=0
         )
-        chat_sb = tk.Scrollbar(chat_text_frame, command=self.chat_text.yview)
-        self.chat_text.configure(yscrollcommand=chat_sb.set)
+        chat_sb = ttk.Scrollbar(
+            chat_body, orient="vertical", command=self.chat_canvas.yview
+        )
+        self.chat_canvas.configure(yscrollcommand=chat_sb.set)
         chat_sb.pack(side="right", fill="y")
-        self.chat_text.pack(side="left", fill="both", expand=True)
+        self.chat_canvas.pack(side="left", fill="both", expand=True)
 
-        self.chat_text.tag_configure(
-            "role_user",
-            foreground="#00008b",
-            font=("Tahoma", 11, "bold"),
-            justify="right",
-            spacing1=4,
+        self._chat_inner = tk.Frame(self.chat_canvas, bg="#ffffff")
+        self._chat_window = self.chat_canvas.create_window(
+            (0, 0), window=self._chat_inner, anchor="nw"
         )
-        self.chat_text.tag_configure(
-            "role_model",
-            foreground="#006400",
-            font=("Tahoma", 11, "bold"),
-            justify="right",
-            spacing1=4,
-        )
-        self.chat_text.tag_configure(
-            "body",
-            foreground="#000000",
-            font=("Tahoma", 11),
-            justify="right",
-            spacing3=4,
-        )
+        self._chat_inner.bind("<Configure>", self._on_chat_inner_configure)
+        self.chat_canvas.bind("<Configure>", self._on_chat_canvas_configure)
+        self._chat_wrap_labels = []
+        self._chat_width = 600
+        self._bind_chat_wheel(self.chat_canvas)
+        self._bind_chat_wheel(self._chat_inner)
 
         self.paned.add(self.steps_panel, minsize=130, width=180)
         self.paned.add(self.chat_panel, minsize=300)
@@ -1350,28 +1633,30 @@ class EditorApp:
 
     def _on_toggle_file_access(self):
         if self.file_access_var.get():
-            messagebox.showinfo(
-                "دسترسی به فایل‌ها",
-                "دسترسی به فایل‌ها فعال شد.\n"
-                "مدل می‌تواند بخواند، ویرایش کند، فایل جدید بسازد و پوشه بسازد.\n"
-                "تا وقتی این تیک روشن است، کارها بدون تأیید جداگانه انجام می‌شوند.",
-                parent=self.root,
-            )
+            self.append_chat("فایل", "دسترسی به فایل‌ها فعال شد.")
+        else:
+            self.append_chat("فایل", "دسترسی به فایل‌ها غیرفعال شد.")
 
     def _on_toggle_web_access(self):
         if self.web_access_var.get():
-            messagebox.showinfo(
-                "دسترسی به وب",
-                "دسترسی به وب فعال شد.\n"
-                "مدل می‌تواند صفحه‌های وب را بخواند و در وب جست‌وجو کند.\n"
-                "تا وقتی این تیک روشن است، کارها بدون تأیید جداگانه انجام می‌شوند.",
-                parent=self.root,
-            )
+            self.append_chat("وب", "دسترسی به وب فعال شد.")
+        else:
+            self.append_chat("وب", "دسترسی به وب غیرفعال شد.")
 
     def _on_model_selected(self, event=None):
         value = self.model_var.get().strip()
-        if value:
-            self._local_model = value
+        if not value or value not in list(self.model_combo["values"]):
+            return
+        was_online = self.online_var.get()
+        self._local_model = value
+        self.online_config["local_model"] = value
+        if was_online:
+            self.online_config["use_online"] = False
+            self.online_var.set(False)
+        save_online_config(self.online_config, quiet=True)
+        if was_online and not self.busy:
+            self._set_status("آماده", "#006400")
+        self._sync_source_ui()
 
     def _online_active_text(self):
         providers = enabled_online_providers(self.online_config)
@@ -1386,17 +1671,21 @@ class EditorApp:
 
     def _refresh_active_model(self):
         """Show in the top bar which model (local or online) is active."""
-        if not hasattr(self, "model_var"):
+        if not hasattr(self, "active_model_label"):
             return
         if self.online_var.get():
-            self.model_var.set(self._online_active_text())
+            text = self._online_active_text()
+            self.model_var.set(text)
         elif self._local_model:
-            self.model_var.set(self._local_model)
+            text = self._local_model
+            self.model_var.set(text)
+        else:
+            text = "بدون مدل محلی"
+            self.model_var.set("")
+        self.active_model_label.configure(text="مدل اکتیو: " + text)
 
     def _sync_source_ui(self):
-        if self.busy:
-            self.model_combo.configure(state="disabled")
-        elif self.online_var.get():
+        if self.busy or not self.model_combo["values"]:
             self.model_combo.configure(state="disabled")
         else:
             self.model_combo.configure(state="readonly")
@@ -1409,15 +1698,115 @@ class EditorApp:
         return "break"
 
     def _set_status(self, text, color):
-        self.status_label.configure(text=text, fg=color)
+        palette = {"#006400": "#16a34a", "#cc7a00": "#d97706", "#cc0000": "#dc2626"}
+        self.status_label.configure(text=text, fg=palette.get(color, color))
+
+    # ----- chat cards -----
+    def _bind_chat_wheel(self, widget):
+        widget.bind("<MouseWheel>", self._chat_wheel)
+        widget.bind("<Button-4>", self._chat_wheel)
+        widget.bind("<Button-5>", self._chat_wheel)
+
+    def _chat_wheel(self, event):
+        if getattr(event, "num", None) == 4:
+            step = -3
+        elif getattr(event, "num", None) == 5:
+            step = 3
+        else:
+            step = -1 if event.delta > 0 else 1
+        self.chat_canvas.yview_scroll(step, "units")
+        return "break"
+
+    def _on_chat_canvas_configure(self, event):
+        self._chat_width = event.width
+        self.chat_canvas.itemconfigure(self._chat_window, width=event.width)
+        self._set_chat_wrap()
+
+    def _on_chat_inner_configure(self, event):
+        self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
+
+    def _set_chat_wrap(self):
+        width = self._chat_width
+        for label, kind in self._chat_wrap_labels:
+            if kind == "user":
+                wrap = max(140, int(width * 0.68))
+            elif kind == "tool":
+                wrap = max(160, int(width * 0.82))
+            else:
+                wrap = max(160, width - 40)
+            try:
+                label.configure(wraplength=wrap)
+            except tk.TclError:
+                pass
+
+    def _chat_menu(self, text):
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(
+            label="کپی پیام",
+            command=lambda: (
+                self.root.clipboard_clear(),
+                self.root.clipboard_append(text),
+            ),
+        )
+        return menu
+
+    def _show_chat_menu(self, menu, event):
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
 
     def append_chat(self, role, text):
-        self.chat_text.configure(state="normal")
-        role_tag = "role_user" if role == "شما" else "role_model"
-        self.chat_text.insert("end", role + "\n", role_tag)
-        self.chat_text.insert("end", text + "\n\n", "body")
-        self.chat_text.configure(state="disabled")
-        self.chat_text.see("end")
+        # name, bubble bg, header color, body color, kind
+        styles = {
+            "شما": ("شما", "#eef2ff", "#4f46e5", "#1e1b4b", "user"),
+            "مدل": ("دستیار", "#ffffff", "#059669", "#111827", "model"),
+            "فایل": ("فایل", "#f8fafc", "#475569", "#475569", "tool"),
+            "وب": ("وب", "#f8fafc", "#b45309", "#475569", "tool"),
+        }
+        name, bg, head_fg, body_fg, kind = styles.get(role, styles["مدل"])
+        outer = tk.Frame(self._chat_inner, bg="#ffffff")
+        if kind == "user":
+            outer.pack(anchor="e", padx=(40, 8), pady=(6, 2))
+        else:
+            outer.pack(fill="x", padx=(8, 12), pady=(6, 2))
+        card = tk.Frame(outer, bg=bg, padx=12, pady=8)
+        if kind == "user":
+            card.pack(side="right")
+        else:
+            card.pack(side="left", fill="x", expand=True)
+
+        head = tk.Label(
+            card,
+            text=("● " if kind != "tool" else "") + name,
+            bg=bg,
+            fg=head_fg,
+            font=("Tahoma", 8, "bold"),
+            anchor="e",
+        )
+        head.pack(fill="x")
+        body = tk.Label(
+            card,
+            text=text,
+            bg=bg,
+            fg=body_fg,
+            font=("Tahoma", 11 if kind != "tool" else 9),
+            justify="right",
+            anchor="e",
+        )
+        body.pack(fill="x", pady=(2, 0))
+        self._chat_wrap_labels.append((body, kind))
+        menu = self._chat_menu(text)
+        for widget in (outer, card, head, body):
+            self._bind_chat_wheel(widget)
+            widget.bind(
+                "<Button-3>", lambda e, m=menu: self._show_chat_menu(m, e)
+            )
+        self._set_chat_wrap()
+        self.chat_canvas.update_idletasks()
+        self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
+        self.chat_canvas.yview_moveto(1.0)
 
     def append_step(self, text, status):
         prefix, _ = STEP_STYLES.get(status, ("     ", "#000000"))
@@ -1437,21 +1826,29 @@ class EditorApp:
             self.append_step(step, "pending")
 
     def _load_models(self):
+        """Ask Ollama for models in a background thread so the UI stays responsive."""
+        self.model_combo.configure(state="disabled")
+        threading.Thread(target=self._load_models_worker, daemon=True).start()
+
+    def _load_models_worker(self):
         try:
             models = get_installed_models()
         except Exception:
-            messagebox.showerror(
-                "خطا",
-                "سرور Ollama پاسخ نداد. مطمئن شوید Ollama در حال اجراست (" + BASE + ").",
-                parent=self.root,
-            )
-            return
+            models = []
+        try:
+            self.root.after(0, lambda: self._apply_models(models))
+        except Exception:
+            pass
+
+    def _apply_models(self, models):
         self.model_combo["values"] = models
-        chosen = resolve_model_name(None, models)
+        chosen = resolve_model_name(self.online_config.get("local_model"), models)
         if chosen:
             self._local_model = chosen
             self.model_var.set(chosen)
-        self._refresh_active_model()
+        elif not self.online_var.get():
+            self._set_status("آماده - مدل محلی در دسترس نیست", "#cc7a00")
+        self._sync_source_ui()
 
     def open_skills_dialog(self):
         dlg = tk.Toplevel(self.root)
@@ -1855,7 +2252,12 @@ class EditorApp:
         msg = self.input_text.get("1.0", "end-1c").strip()
         if not msg:
             return
-        if self.online_var.get():
+        model = (self._local_model or self.model_var.get()).strip()
+        # No local model? Use online automatically if a provider is set up.
+        want_online = self.online_var.get() or (
+            not model and self._online_config_complete()
+        )
+        if want_online:
             if not self._online_config_complete():
                 messagebox.showwarning(
                     "هشدار",
@@ -1873,9 +2275,12 @@ class EditorApp:
             self._refresh_active_model()
         else:
             online = None
-            model = (self._local_model or self.model_var.get()).strip()
             if not model:
-                messagebox.showwarning("هشدار", "هیچ مدلی در دسترس نیست.", parent=self.root)
+                messagebox.showwarning(
+                    "هشدار",
+                    "هیچ مدلی در دسترس نیست. Ollama را روشن کنید یا AI آنلاین را در «تنظیمات API» فعال کنید.",
+                    parent=self.root,
+                )
                 return
 
         history = history_for_model(self.history)
@@ -1900,7 +2305,10 @@ class EditorApp:
 
         worker = threading.Thread(
             target=self._run_task,
-            args=(msg, model, online, self.cancel_event, history),
+            args=(
+                msg, model, online, self.cancel_event, history,
+                bool(self.file_access_var.get()), bool(self.web_access_var.get()),
+            ),
             daemon=True,
         )
         worker.start()
@@ -1916,14 +2324,18 @@ class EditorApp:
     def stop(self):
         if self.busy:
             self.cancel_event.set()
+            close_active_responses()
             self._set_status("در حال توقف...", "#cc0000")
 
-    def _run_task(self, msg, model, online, cancel, history):
+    def _run_task(self, msg, model, online, cancel, history, use_file=False, use_web=False):
         if needs_analysis(msg):
-            self._run_steps(msg, model, online, cancel, history)
+            self._run_steps(msg, model, online, cancel, history, use_file, use_web)
         else:
-            self._run_direct(msg, model, online, cancel, history)
-        self.root.after(0, self._finish_task)
+            self._run_direct(msg, model, online, cancel, history, use_file, use_web)
+        try:
+            self.root.after(0, self._finish_task)
+        except Exception:
+            pass
 
     def _handle_tool(self, call, cancel):
         tool = str(call.get("tool") or "").strip()
@@ -1938,7 +2350,7 @@ class EditorApp:
             0, lambda: self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
         )
         if tool in WEB_LABELS:
-            ok, result = execute_web_tool(call)
+            ok, result = execute_web_tool(call, cancel)
         else:
             ok, result = execute_file_tool(call, BASE_DIR)
         self.root.after(
@@ -1952,10 +2364,12 @@ class EditorApp:
         self.root.after(0, lambda: self.append_chat(chat_role, short))
         return result
 
-    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None):
+    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None, use_file=None, use_web=None):
         """Ask the model and run any approved file/web tool calls in a loop."""
-        use_file = bool(self.file_access_var.get())
-        use_web = bool(self.web_access_var.get())
+        if use_file is None:
+            use_file = bool(self.file_access_var.get())
+        if use_web is None:
+            use_web = bool(self.web_access_var.get())
         use_tools = use_file or use_web
         sys_text = self._system_with_skills(system)
         if use_file:
@@ -2004,7 +2418,7 @@ class EditorApp:
             return system
         return (system + "\n\n" + skills_text) if system else skills_text
 
-    def _run_direct(self, msg, model, online, cancel, history=None):
+    def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
         self.root.after(0, lambda: self._set_status("در حال پاسخ مستقیم...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -2015,7 +2429,8 @@ class EditorApp:
         )
 
         answer = self._answer_with_tools(
-            msg, DIRECT_SYSTEM, model, online, cancel, history=history
+            msg, DIRECT_SYSTEM, model, online, cancel, history=history,
+            use_file=use_file, use_web=use_web,
         )
 
         if cancel.is_set():
@@ -2029,7 +2444,7 @@ class EditorApp:
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
         self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
-    def _run_steps(self, msg, model, online, cancel, history=None):
+    def _run_steps(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
         self.root.after(0, lambda: self._set_status("در حال تحلیل و برنامه‌ریزی...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -2077,7 +2492,8 @@ class EditorApp:
                 % (i, total, step, msg, "\n".join(results))
             )
             result = self._answer_with_tools(
-                exec_prompt, STEP_SYSTEM, model, online, cancel, history=history
+                exec_prompt, STEP_SYSTEM, model, online, cancel, history=history,
+                use_file=use_file, use_web=use_web,
             )
 
             if cancel.is_set():
