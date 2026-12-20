@@ -52,7 +52,9 @@ FILE_TOOL_SYSTEM = (
     "ابزارها: read_file (path)، write_file (path و content)، edit_file (path و old و new)، "
     "list_dir (path)، make_dir (path). هر بار فقط یک ابزار را صدا بزن. "
     "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
-    "مسیرها را کامل بنویس. اگر کاربر کار روی فایل نخواست، فقط جواب بده."
+    "مسیرها را نسبت به پوشهٔ کاری پروژه بنویس؛ مسیر بیرون از پوشهٔ کاری مجاز نیست. "
+    "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
+    "اگر کاربر کار روی فایل نخواست، فقط جواب بده."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -98,6 +100,15 @@ TOOL_LABELS = {
 MAX_READ_BYTES = 200000
 MAX_READ_CHARS = 20000
 MAX_WRITE_CHARS = 2000000
+
+# Files the model must never read or change (API keys, chat history, settings).
+BLOCKED_FILES = tuple(
+    os.path.normcase(os.path.realpath(p))
+    for p in (CONFIG_PATH, HISTORY_PATH, SKILLS_CONFIG_PATH)
+)
+WRITE_TOOLS = ("write_file", "edit_file")
+BACKUP_DIR_NAME = ".editor_backups"
+BACKUP_INDEX_NAME = "index.json"
 
 
 # ---------- cancellable HTTP registry ----------
@@ -650,13 +661,44 @@ def resolve_tool_path(path, base_dir):
     return os.path.normpath(p)
 
 
+def _real_path(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _is_inside(path, base_dir):
+    """True only when path (after following links) is inside base_dir."""
+    try:
+        real = _real_path(path)
+        base = _real_path(base_dir)
+        return os.path.commonpath([real, base]) == base
+    except ValueError:
+        return False
+
+
+def tool_path_error(path, base_dir):
+    """Return an error text when a file tool path is not allowed, else None."""
+    if not path:
+        return "[خطا: مسیر فایل داده نشده است.]"
+    real = _real_path(path)
+    if real in BLOCKED_FILES:
+        return "[خطا: خواندن یا تغییر فایل‌های تنظیمات و تاریخچه مجاز نیست: %s]" % path
+    if _is_inside(real, os.path.join(base_dir, BACKUP_DIR_NAME)):
+        return "[خطا: دسترسی به پوشهٔ پشتیبان مجاز نیست: %s]" % path
+    if not _is_inside(path, base_dir):
+        return "[خطا: دسترسی به این مسیر مجاز نیست؛ فقط داخل پوشهٔ کاری (%s) مجاز است: %s]" % (
+            base_dir, path,
+        )
+    return None
+
+
 def execute_file_tool(call, base_dir):
     """Run one file tool. Returns (ok, message)."""
     tool = str(call.get("tool") or "").strip()
     raw_path = str(call.get("path") or "")
     path = resolve_tool_path(raw_path, base_dir)
-    if not path:
-        return False, "[خطا: مسیر فایل داده نشده است.]"
+    err = tool_path_error(path, base_dir)
+    if err:
+        return False, err
     try:
         if tool == "read_file":
             if not os.path.isfile(path):
@@ -681,6 +723,9 @@ def execute_file_tool(call, base_dir):
             content = "" if content is None else str(content)
             if len(content) > MAX_WRITE_CHARS:
                 return False, "[خطا: محتوا بیش از حد طولانی است.]"
+            _, err = backup_before_change(path, tool, base_dir)
+            if err:
+                return False, err
             parent = os.path.dirname(path)
             if parent and not os.path.isdir(parent):
                 os.makedirs(parent, exist_ok=True)
@@ -703,6 +748,9 @@ def execute_file_tool(call, base_dir):
             if old not in text:
                 return False, "[خطا: متن قدیمی در فایل پیدا نشد.]"
             text = text.replace(old, new, 1)
+            _, err = backup_before_change(path, tool, base_dir)
+            if err:
+                return False, err
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
             return True, "فایل ویرایش شد: %s" % path
@@ -725,6 +773,91 @@ def execute_file_tool(call, base_dir):
         return False, "[خطا: ابزار ناشناخته: %s]" % tool
     except Exception as exc:
         return False, "[خطا: %s]" % exc
+
+
+# ---------- backups ----------
+def _backup_root(base_dir):
+    return os.path.join(base_dir, BACKUP_DIR_NAME)
+
+
+def _load_backup_index(base_dir):
+    data = _read_json(os.path.join(_backup_root(base_dir), BACKUP_INDEX_NAME), [])
+    return data if isinstance(data, list) else []
+
+
+def _save_backup_index(base_dir, entries):
+    root = _backup_root(base_dir)
+    os.makedirs(root, exist_ok=True)
+    if not _write_json(os.path.join(root, BACKUP_INDEX_NAME), entries):
+        raise OSError("ذخیرهٔ فهرست پشتیبان ناموفق بود.")
+
+
+def backup_before_change(path, tool, base_dir):
+    """Save the current file before it is written or edited.
+
+    Returns (entry, error). When error is set, the change must not happen.
+    """
+    entry = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "tool": tool,
+        "path": os.path.abspath(path),
+        "existed": False,
+        "backup": None,
+    }
+    try:
+        root = _backup_root(base_dir)
+        os.makedirs(root, exist_ok=True)
+        entries = _load_backup_index(base_dir)
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                raw = f.read()
+            name = "%d_%s" % (time.time_ns(), os.path.basename(path))
+            with open(os.path.join(root, name), "wb") as f:
+                f.write(raw)
+            entry["existed"] = True
+            entry["backup"] = name
+        entries.append(entry)
+        _save_backup_index(base_dir, entries)
+        return entry, None
+    except Exception as exc:
+        return None, "[خطا: گرفتن نسخهٔ پشتیبان ناموفق بود؛ فایل تغییر نکرد: %s]" % exc
+
+
+def restore_last_change(base_dir):
+    """Undo the most recent write/edit. Returns (ok, message)."""
+    entries = _load_backup_index(base_dir)
+    if not entries:
+        return False, "تغییری برای بازگرداندن نیست."
+    entry = entries[-1]
+    path = str(entry.get("path") or "")
+    err = tool_path_error(path, base_dir)
+    if err:
+        return False, err
+    try:
+        if entry.get("existed"):
+            name = str(entry.get("backup") or "")
+            if not name or "/" in name or "\\" in name or os.path.basename(name) != name:
+                return False, "[خطا: نام فایل پشتیبان نامعتبر است.]"
+            backup_path = os.path.join(_backup_root(base_dir), name)
+            if not os.path.isfile(backup_path):
+                return False, "[خطا: فایل پشتیبان پیدا نشد: %s]" % name
+            with open(backup_path, "rb") as f:
+                raw = f.read()
+            parent = os.path.dirname(path)
+            if parent and not os.path.isdir(parent):
+                os.makedirs(parent, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(raw)
+        elif os.path.isfile(path):
+            os.remove(path)
+    except Exception as exc:
+        return False, "[خطا: بازگردانی ناموفق بود: %s]" % exc
+    entries.pop()
+    try:
+        _save_backup_index(base_dir, entries)
+    except Exception:
+        pass
+    return True, "آخرین تغییر بازگردانده شد: %s" % path
 
 
 # ---------- web tools ----------
@@ -1303,6 +1436,14 @@ class EditorApp:
             **bar_btn,
         )
         self.skills_btn.pack(side="right", padx=(4, 2), pady=8)
+
+        self.restore_btn = tk.Button(
+            top,
+            text="بازگرداندن آخرین تغییر",
+            command=self.on_restore_last_change,
+            **bar_btn,
+        )
+        self.restore_btn.pack(side="right", padx=(4, 2), pady=8)
 
         self.file_access_var = tk.BooleanVar(value=False)
         self.file_access_check = tk.Checkbutton(
@@ -2298,6 +2439,7 @@ class EditorApp:
         self.online_check.configure(state="disabled")
         self.online_btn.configure(state="disabled")
         self.skills_btn.configure(state="disabled")
+        self.restore_btn.configure(state="disabled")
         self.file_access_check.configure(state="disabled")
         self.web_access_check.configure(state="disabled")
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
@@ -2327,6 +2469,16 @@ class EditorApp:
             close_active_responses()
             self._set_status("در حال توقف...", "#cc0000")
 
+    def on_restore_last_change(self):
+        ok, message = restore_last_change(BASE_DIR)
+        if ok:
+            self.append_step(message, "done")
+            self.append_chat("سیستم", message)
+            messagebox.showinfo("بازگرداندن آخرین تغییر", message, parent=self.root)
+        else:
+            messagebox.showwarning("بازگرداندن آخرین تغییر", message, parent=self.root)
+        return "break"
+
     def _run_task(self, msg, model, online, cancel, history, use_file=False, use_web=False):
         if needs_analysis(msg):
             self._run_steps(msg, model, online, cancel, history, use_file, use_web)
@@ -2337,6 +2489,45 @@ class EditorApp:
         except Exception:
             pass
 
+    def _ask_approval(self, tool, path, call, cancel):
+        """Ask the user on the main thread before a file write or edit."""
+        if cancel.is_set():
+            return False
+        label = TOOL_LABELS.get(tool) or tool
+        if tool == "write_file":
+            content = call.get("content")
+            content = "" if content is None else str(content)
+            detail = "حجم محتوا: %d کاراکتر" % len(content)
+            if os.path.isfile(path):
+                detail += "\nاین فایل وجود دارد و جایگزین می‌شود."
+        else:
+            old = str(call.get("old") or "")
+            new = str(call.get("new") or "")
+            detail = "تغییر متن: %d کاراکتر به %d کاراکتر" % (len(old), len(new))
+        answer = {"ok": False}
+        done = threading.Event()
+
+        def ask():
+            try:
+                answer["ok"] = bool(messagebox.askyesno(
+                    "تأیید تغییر فایل",
+                    "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمسیر: %s\n%s" % (label, path, detail),
+                    parent=self.root,
+                ))
+            except Exception:
+                answer["ok"] = False
+            finally:
+                done.set()
+
+        try:
+            self.root.after(0, ask)
+        except Exception:
+            return False
+        while not done.wait(0.1):
+            if cancel.is_set():
+                return False
+        return answer["ok"]
+
     def _handle_tool(self, call, cancel):
         tool = str(call.get("tool") or "").strip()
         label = TOOL_LABELS.get(tool) or WEB_LABELS.get(tool) or tool
@@ -2345,14 +2536,22 @@ class EditorApp:
             chat_role = "وب"
         else:
             chat_role = "فایل"
-            target = resolve_tool_path(target, BASE_DIR) or target
+            call_path = resolve_tool_path(str(call.get("path") or ""), BASE_DIR)
+            target = call_path or target
         self.root.after(
             0, lambda: self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
         )
         if tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
-            ok, result = execute_file_tool(call, BASE_DIR)
+            err = tool_path_error(call_path, BASE_DIR)
+            if err:
+                ok, result = False, err
+            elif tool in WRITE_TOOLS and not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                result = "[خطا: فایل تغییر نکرد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = execute_file_tool(call, BASE_DIR)
         self.root.after(
             0,
             lambda: self.append_step(
@@ -2530,6 +2729,7 @@ class EditorApp:
         self.online_check.configure(state="normal")
         self.online_btn.configure(state="normal")
         self.skills_btn.configure(state="normal")
+        self.restore_btn.configure(state="normal")
         self.file_access_check.configure(state="normal")
         self.web_access_check.configure(state="normal")
         self._sync_source_ui()

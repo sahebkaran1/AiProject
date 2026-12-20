@@ -2,6 +2,7 @@
 out/
 .venv/
 __pycache__/
+.editor_backups/
 tools/online_config.json
 tools/chat_history.json
 tools/skills_config.json
