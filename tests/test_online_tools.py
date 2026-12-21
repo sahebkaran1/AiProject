@@ -103,7 +103,9 @@ class FakeServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self.httpd.server_address[1]
         self.base_url = "http://127.0.0.1:%d/v1" % self.port
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
         self.thread.start()
 
     def close(self):
@@ -683,7 +685,6 @@ class ToolLoopTests(OnlineTestCase):
     def test_local_ollama_mode_can_fall_back_to_block_tools(self):
         # Without online config, the old text block protocol still works.
         app, fake = make_app(True, False)
-        app._answer_with_tools = editor.EditorApp._answer_with_tools.__get__(app)
         # Patch chat_messages used inside the module to avoid a real Ollama call.
         original = editor.chat_messages
         replies = [

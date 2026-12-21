@@ -537,7 +537,7 @@ def _normalize_online_tool_call(item, index=1):
     if not name:
         return None
     raw_args = fn.get("arguments", item.get("arguments", ""))
-    if isinstance(raw_args, (dict, list)):
+    if isinstance(raw_args, dict):
         raw_text = json.dumps(raw_args, ensure_ascii=False)
     else:
         raw_text = str(raw_args or "")
@@ -576,8 +576,7 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
 
             answer = chat_online_messages(
                 p, p.get("model"), messages, cancel_event, max_tokens,
-                on_piece=(piece_cb if on_piece else None), tools=tools,
-                tool_calls_out=calls,
+                on_piece=piece_cb, tools=tools, tool_calls_out=calls,
             )
             if cancel_event.is_set():
                 return ""
@@ -2900,6 +2899,11 @@ class EditorApp:
                 sys_text += "\n\n" + FILE_TOOL_SYSTEM
             if use_web:
                 sys_text += "\n\n" + WEB_TOOL_SYSTEM
+        def allowed(tool):
+            return (tool in WEB_LABELS and use_web) or (
+                tool in TOOL_LABELS and use_file
+            )
+
         messages = build_messages(sys_text, prompt, history)
         answer = ""
         finished = False
@@ -2942,10 +2946,7 @@ class EditorApp:
                     if cancel.is_set():
                         break
                     tool = str(c["name"] or "").strip()
-                    allowed = (tool in WEB_LABELS and use_web) or (
-                        tool in TOOL_LABELS and use_file
-                    )
-                    if not allowed:
+                    if not allowed(tool):
                         result = "[خطا: این ابزار اجازه ندارد: %s]" % tool
                     elif not isinstance(c.get("arguments"), dict):
                         result = "[خطا: آرگومان‌های ابزار قابل خواندن نیست.]"
@@ -2969,10 +2970,7 @@ class EditorApp:
                 if cancel.is_set():
                     break
                 tool = str(call.get("tool") or "").strip()
-                allowed = (tool in WEB_LABELS and use_web) or (
-                    tool in TOOL_LABELS and use_file
-                )
-                if allowed:
+                if allowed(tool):
                     results.append(self._handle_tool(call, cancel))
                 else:
                     results.append("[خطا: این ابزار اجازه ندارد: %s]" % tool)
@@ -2985,9 +2983,11 @@ class EditorApp:
                     + "\n\nادامه بده یا جواب نهایی را بنویس.",
                 }
             )
-        if native_tools and not finished and not cancel.is_set():
-            answer = "[خطا: مدل بعد از %d دور پاسخ نهایی نداد.]" % max_rounds
-        return strip_tool_blocks(answer) if (use_tools and not native_tools) else answer
+        if native_tools:
+            if not finished and not cancel.is_set():
+                return "[خطا: مدل بعد از %d دور پاسخ نهایی نداد.]" % max_rounds
+            return answer
+        return strip_tool_blocks(answer) if use_tools else answer
 
     def _system_with_skills(self, system):
         """Add the text of enabled skills to the system prompt."""
