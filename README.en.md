@@ -160,6 +160,7 @@ If you move the project to another machine, copy these files too:
 - `tools/editor.cmd` — Windows launcher
 - `tools/skills/` — skill files
 - `tests/` — unit tests
+- `.github/workflows/tests.yml` — runs the tests automatically on GitHub
 - `crew/ollama_crew.py` — separate sample with CrewAI and Ollama
 - `requirements.txt` — Python dependencies (`certifi` for secure connections; `crewai` optional, only for the crew sample)
 - `LICENSE` — MIT License

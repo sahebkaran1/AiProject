@@ -179,6 +179,7 @@ python -m unittest discover -s tests
 - `tools/editor.cmd` — اجرا روی ویندوز
 - `tools/skills/` — فایل‌های مهارت
 - `tests/` — تست‌های واحد
+- `.github/workflows/tests.yml` — اجرای خودکار تست‌ها روی گیت‌هاب
 - `crew/ollama_crew.py` — نمونهٔ جدا با CrewAI و Ollama
 - `requirements.txt` — وابستگی‌های پایتون (`certifi` برای اتصال امن؛ `crewai` فقط برای نمونهٔ crew و اختیاری)
 - `LICENSE` — لایسنس MIT
