@@ -11,6 +11,7 @@ Run from the project root:
 import importlib.util
 import json
 import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -514,6 +515,59 @@ class NativeToolStreamTests(OnlineTestCase):
         self.assertIn("b:", answer)
 
 
+class FailoverSpeedTests(OnlineTestCase):
+    def test_timeout_by_api_key(self):
+        self.assertEqual(editor._online_timeout({"api_key": "k"}), editor.ONLINE_TIMEOUT)
+        self.assertEqual(editor._online_timeout({"api_key": ""}), editor.ONLINE_FREE_TIMEOUT)
+        self.assertEqual(editor._online_timeout({"api_key": "  "}), editor.ONLINE_FREE_TIMEOUT)
+        self.assertEqual(editor._online_timeout({}), editor.ONLINE_FREE_TIMEOUT)
+        self.assertLess(editor.ONLINE_FREE_TIMEOUT, editor.ONLINE_TIMEOUT)
+
+    def test_request_uses_provider_timeout(self):
+        seen = []
+        original = editor._cancellable_urlopen
+
+        def fake_open(req, timeout, cancel_event, context=None):
+            seen.append(timeout)
+            return None
+
+        editor._cancellable_urlopen = fake_open
+        self.addCleanup(lambda: setattr(editor, "_cancellable_urlopen", original))
+        messages = [{"role": "user", "content": "x"}]
+        free = self.server.provider("free")
+        free["api_key"] = ""
+        self.assertEqual(editor.chat_online_messages(free, "m", messages, self.cancel), "")
+        self.assertEqual(
+            editor.chat_online_messages(self.server.provider(), "m", messages, self.cancel),
+            "",
+        )
+        self.assertEqual(seen, [editor.ONLINE_FREE_TIMEOUT, editor.ONLINE_TIMEOUT])
+
+    def test_no_key_provider_does_not_retry_transient_error(self):
+        free = self.server.provider("free")
+        free["api_key"] = ""
+        online = {"providers": [free]}
+        self.server.reply_json({"error": {"message": "Bad Gateway"}}, status=502)
+        self.server.reply_sse(text_sse(["بازیابی شد"]))
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertTrue(answer.startswith("[خطا"))
+        self.assertEqual(len(self.server.requests), 1)
+
+    def test_no_key_provider_fails_over_at_once(self):
+        free = self.server.provider("free")
+        free["api_key"] = ""
+        online = {"providers": [free, self.server.provider("keyed")]}
+        self.server.reply_json({"error": {"message": "upstream timeout"}}, status=503)
+        self.server.reply_sse(text_sse(["از سرویس دوم"]))
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertEqual(answer, "از سرویس دوم")
+        self.assertEqual(len(self.server.requests), 2)
+
+
 class FakeVar:
     def __init__(self, value):
         self.value = value
@@ -702,6 +756,70 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(answer, "نتیجه نهایی")
         self.assertEqual(len(fake.tool_calls), 1)
         self.assertEqual(fake.tool_calls[0]["tool"], "read_file")
+
+
+class ApprovalDetailTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = tmp.name
+
+    def path(self, rel):
+        return os.path.join(self.ws, rel)
+
+    def test_new_file_shows_content_preview(self):
+        detail = editor.approval_detail(
+            "write_file", self.path("new.txt"), {"content": "خط اول\nخط دوم"}
+        )
+        self.assertIn("فایل جدید ساخته می‌شود.", detail)
+        self.assertIn("پیش‌نمایش محتوا:", detail)
+        self.assertIn("خط اول\nخط دوم", detail)
+
+    def test_overwrite_shows_added_and_removed_lines(self):
+        with open(self.path("a.txt"), "w", encoding="utf-8") as f:
+            f.write("سلام\nقدیمی")
+        detail = editor.approval_detail(
+            "write_file", self.path("a.txt"), {"content": "سلام\nجدید"}
+        )
+        self.assertIn("جایگزین می‌شود", detail)
+        self.assertIn("-قدیمی", detail)
+        self.assertIn("+جدید", detail)
+        self.assertNotIn("تغییری ندارد", detail)
+
+    def test_overwrite_with_same_content_says_no_change(self):
+        with open(self.path("a.txt"), "w", encoding="utf-8") as f:
+            f.write("یکسان")
+        detail = editor.approval_detail(
+            "write_file", self.path("a.txt"), {"content": "یکسان"}
+        )
+        self.assertIn("محتوا تغییری ندارد.", detail)
+
+    def test_long_content_and_diff_are_clipped(self):
+        with open(self.path("big.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join("old %d" % i for i in range(10)))
+        new = "\n".join("new %d" % i for i in range(10))
+        detail = editor.approval_detail("write_file", self.path("big.txt"), {"content": new})
+        self.assertIn("خط تغییر دیگر)", detail)
+        self.assertLess(detail.count("\n"), 15)
+        long_detail = editor.approval_detail(
+            "write_file", self.path("fresh.txt"), {"content": "x" * 1000}
+        )
+        self.assertIn("بقیهٔ متن نمایش داده نشد", long_detail)
+        self.assertIn("حجم محتوا: 1000 کاراکتر", long_detail)
+
+    def test_edit_shows_old_and_new_text(self):
+        detail = editor.approval_detail(
+            "edit_file", self.path("a.txt"), {"old": "متن قدیم", "new": "متن تازه"}
+        )
+        self.assertIn("تغییر متن: 8 کاراکتر به 8 کاراکتر", detail)
+        self.assertIn("متن قدیم (-):\nمتن قدیم", detail)
+        self.assertIn("متن جدید (+):\nمتن تازه", detail)
+
+    def test_edit_with_empty_new_text(self):
+        detail = editor.approval_detail(
+            "edit_file", self.path("a.txt"), {"old": "حذف", "new": ""}
+        )
+        self.assertIn("متن جدید (+):\n(خالی)", detail)
 
 
 if __name__ == "__main__":

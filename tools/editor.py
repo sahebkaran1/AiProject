@@ -6,6 +6,7 @@ Simple questions get a direct answer in one request.
 Only questions that need analysis are split into steps and run one by one.
 """
 
+import difflib
 import html as html_lib
 import json
 import os
@@ -29,6 +30,7 @@ HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_hi
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
 ONLINE_TIMEOUT = 90
+ONLINE_FREE_TIMEOUT = 20
 PREFERRED_MODELS = (
     "nanbeige/Nanbeige4.3-3B",
     "qwen2.5:7b",
@@ -421,6 +423,12 @@ def _is_transient_online_error(text):
     return any(marker in low for marker in _TRANSIENT_ERROR_MARKERS)
 
 
+def _online_timeout(provider):
+    """Short timeout for providers without a key so failover stays fast."""
+    key = str((provider or {}).get("api_key") or "").strip()
+    return ONLINE_TIMEOUT if key else ONLINE_FREE_TIMEOUT
+
+
 _ONLINE_TOOL_DEFS = {
     "read_file": (
         "Read a text file inside the project folder.",
@@ -583,8 +591,10 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
             if not _is_online_error(answer) or calls:
                 break
             # Retry once on a temporary network error if no text was shown yet.
+            # Providers without a key fail over at once to keep the wait short.
             if (
                 attempt == 1
+                and str(p.get("api_key") or "").strip()
                 and sent["pieces"] == 0
                 and _is_transient_online_error(answer)
             ):
@@ -642,7 +652,9 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, 
     parts = []
     resp = None
     try:
-        resp = _cancellable_urlopen(req, ONLINE_TIMEOUT, cancel_event, context=_ssl_context())
+        resp = _cancellable_urlopen(
+            req, _online_timeout(online), cancel_event, context=_ssl_context()
+        )
         if resp is None:
             return ""
         ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -1016,6 +1028,70 @@ def execute_file_tool(call, base_dir):
         return False, "[خطا: ابزار ناشناخته: %s]" % tool
     except Exception as exc:
         return False, "[خطا: %s]" % exc
+
+
+APPROVAL_MAX_CHARS = 300
+APPROVAL_MAX_LINES = 6
+
+
+def _preview_text(text, limit=APPROVAL_MAX_CHARS):
+    text = str(text or "").strip()
+    if not text:
+        return "(خالی)"
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "\n... (بقیهٔ متن نمایش داده نشد)"
+
+
+def _change_preview(old_text, new_text, max_lines=APPROVAL_MAX_LINES):
+    """Short diff lines (- old, + new) for a file overwrite."""
+    diff = difflib.unified_diff(
+        str(old_text or "").splitlines(), str(new_text or "").splitlines(),
+        lineterm="", n=0,
+    )
+    lines = [
+        line for line in diff
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    ]
+    if not lines:
+        return ""
+    shown = lines[:max_lines]
+    if len(lines) > max_lines:
+        shown.append("... (%d خط تغییر دیگر)" % (len(lines) - max_lines))
+    return "\n".join(shown)
+
+
+def approval_detail(tool, path, call):
+    """Text shown in the approval window about what will change."""
+    if tool == "write_file":
+        content = call.get("content")
+        content = "" if content is None else str(content)
+        detail = "حجم محتوا: %d کاراکتر" % len(content)
+        if os.path.isfile(path):
+            detail += "\nاین فایل وجود دارد و جایگزین می‌شود."
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    old = f.read()
+            except OSError:
+                old = ""
+            preview = _change_preview(old, content)
+            if preview:
+                detail += "\nتغییرها (- قدیم، + جدید):\n" + preview
+            elif old == content:
+                detail += "\nمحتوا تغییری ندارد."
+            else:
+                detail += "\nپیش‌نمایش محتوای جدید:\n" + _preview_text(content)
+        else:
+            detail += "\nفایل جدید ساخته می‌شود."
+            if content.strip():
+                detail += "\nپیش‌نمایش محتوا:\n" + _preview_text(content)
+        return detail
+    old = str(call.get("old") or "")
+    new = str(call.get("new") or "")
+    detail = "تغییر متن: %d کاراکتر به %d کاراکتر" % (len(old), len(new))
+    detail += "\nمتن قدیم (-):\n" + _preview_text(old)
+    detail += "\nمتن جدید (+):\n" + _preview_text(new)
+    return detail
 
 
 # ---------- backups ----------
@@ -1588,19 +1664,9 @@ class EditorApp:
         """Draw old messages in small batches so the window never freezes."""
         items = list(self.history)
 
-        def append_welcome():
-            self.append_chat(
-                "مدل",
-                "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
-                "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
-                "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
-                "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
-                "برای توقف، دکمه «توقف» را بزنید.",
-            )
-
         def step(start=0):
             if start >= len(items):
-                append_welcome()
+                self._append_welcome()
                 return
             for item in items[start:start + 8]:
                 role = "شما" if item.get("role") == "user" else "مدل"
@@ -1608,9 +1674,42 @@ class EditorApp:
             self.root.after(1, lambda: step(start + 8))
 
         if not items:
-            append_welcome()
+            self._append_welcome()
         else:
             self.root.after(1, step)
+
+    def _append_welcome(self):
+        self.append_chat(
+            "مدل",
+            "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
+            "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
+            "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
+            "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
+            "برای توقف، دکمه «توقف» را بزنید.",
+        )
+
+    def on_new_chat(self):
+        if self.busy:
+            return "break"
+        if not messagebox.askyesno(
+            "گفتگوی جدید",
+            "گفتگوی فعلی و حافظهٔ آن پاک شود؟",
+            parent=self.root,
+        ):
+            return "break"
+        self.history = []
+        save_history(self.history)
+        for widget in self._chat_inner.winfo_children():
+            widget.destroy()
+        self._chat_wrap_labels = []
+        self.clear_steps()
+        self.chat_canvas.update_idletasks()
+        self.chat_canvas.configure(
+            scrollregion=self.chat_canvas.bbox("all") or (0, 0, 0, 0)
+        )
+        self.chat_canvas.yview_moveto(0.0)
+        self._append_welcome()
+        return "break"
 
     # ----- layout -----
     def _build_ui(self):
@@ -1902,6 +2001,13 @@ class EditorApp:
             font=("Tahoma", 10, "bold"),
             anchor="e",
         ).pack(side="right")
+        self.new_chat_btn = tk.Button(
+            header,
+            text="گفتگوی جدید",
+            command=self.on_new_chat,
+            **bar_btn,
+        )
+        self.new_chat_btn.pack(side="left")
 
         chat_body = tk.Frame(self.chat_panel, bg="#ffffff")
         chat_body.pack(side="top", fill="both", expand=True)
@@ -2757,6 +2863,7 @@ class EditorApp:
         self.online_btn.configure(state="disabled")
         self.skills_btn.configure(state="disabled")
         self.restore_btn.configure(state="disabled")
+        self.new_chat_btn.configure(state="disabled")
         self.file_access_check.configure(state="disabled")
         self.web_access_check.configure(state="disabled")
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
@@ -2811,16 +2918,7 @@ class EditorApp:
         if cancel.is_set():
             return False
         label = TOOL_LABELS.get(tool) or tool
-        if tool == "write_file":
-            content = call.get("content")
-            content = "" if content is None else str(content)
-            detail = "حجم محتوا: %d کاراکتر" % len(content)
-            if os.path.isfile(path):
-                detail += "\nاین فایل وجود دارد و جایگزین می‌شود."
-        else:
-            old = str(call.get("old") or "")
-            new = str(call.get("new") or "")
-            detail = "تغییر متن: %d کاراکتر به %d کاراکتر" % (len(old), len(new))
+        detail = approval_detail(tool, path, call)
         answer = {"ok": False}
         done = threading.Event()
 
@@ -3114,6 +3212,7 @@ class EditorApp:
         self.online_btn.configure(state="normal")
         self.skills_btn.configure(state="normal")
         self.restore_btn.configure(state="normal")
+        self.new_chat_btn.configure(state="normal")
         self.file_access_check.configure(state="normal")
         self.web_access_check.configure(state="normal")
         self._sync_source_ui()
