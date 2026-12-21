@@ -1,5 +1,7 @@
 # Persian AI Chat — Ollama & Online LLMs
 
+[![Tests](https://github.com/sahebkaran1/AiProject/actions/workflows/tests.yml/badge.svg)](https://github.com/sahebkaran1/AiProject/actions/workflows/tests.yml)
+
 A Persian-language desktop chat app built with Python and Tkinter. It works with local Ollama models and with online OpenAI-compatible APIs. It supports streaming replies, native tool calling for online models, file tools with approval prompts and backups, web access, chat memory, and reusable skills. It runs on Windows and Linux, and its unit tests need no API key or internet access.
 
 **English** | **فارسی:** [README.md](README.md)
