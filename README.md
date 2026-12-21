@@ -1,6 +1,27 @@
-# چت + مراحل کار — Ollama
+# Persian AI Chat — Ollama & Online LLMs
 
-برنامهٔ چت فارسی با Python و Tkinter. با مدل محلی Ollama کار می‌کند و می‌تواند از هوش مصنوعی آنلاین هم استفاده کند.
+**English summary:** A Persian-language desktop chat app built with Python and Tkinter. It works with local Ollama models and with online OpenAI-compatible APIs. It supports streaming replies, native tool calling for online models, file tools with approval prompts and backups, web access, chat memory, and reusable skills. It runs on Windows and Linux, and its unit tests need no API key or internet access.
+
+**خلاصهٔ فارسی:** برنامهٔ چت فارسی با Python و Tkinter. با مدل محلی Ollama کار می‌کند و می‌تواند از هوش مصنوعی آنلاین هم استفاده کند.
+
+**زبان:** فارسی | [English](README.en.md)
+
+## فهرست بخش‌ها
+
+- [امکانات](#امکانات)
+- [اجرا روی ویندوز](#اجرا-روی-ویندوز)
+- [اجرا روی لینوکس](#اجرا-روی-لینوکس)
+- [مدل‌های Ollama](#مدلهای-ollama)
+- [تنظیمات API آنلاین](#تنظیمات-api-آنلاین)
+- [فراخوانی بومی ابزار برای مدل‌های آنلاین](#فراخوانی-بومی-ابزار-برای-مدلهای-آنلاین)
+- [نمایش جریانی پاسخ](#نمایش-جریانی-پاسخ)
+- [تلاش مجدد در خطای موقت شبکه](#تلاش-مجدد-در-خطای-موقت-شبکه)
+- [حافظهٔ گفتگو](#حافظهٔ-گفتگو)
+- [مهارت‌ها](#مهارتها)
+- [تست‌ها](#تستها)
+- [فایل‌های ذخیره‌شده (در گیت نیستند)](#فایلهای-ذخیرهشده-در-گیت-نیستند)
+- [ساختار پروژه](#ساختار-پروژه)
+- [لایسنس](#لایسنس)
 
 ## امکانات
 
@@ -130,6 +151,18 @@ Ollama باید روی `http://127.0.0.1:11434` روشن باشد. مدل فعا
 - تیک‌ها در `tools/skills_config.json` ذخیره می‌شوند.
 - نمونه: `tools/skills/short-answer.md`.
 
+## تست‌ها
+
+تست‌ها فقط از کتابخانهٔ استاندارد پایتون استفاده می‌کنند و به کلید API یا اینترنت نیاز ندارند. در ریشهٔ پروژه اجرا کنید:
+
+```
+python -m unittest discover -s tests
+```
+
+- روی لینوکس همین دستور را با `python3` اجرا کنید.
+- ۷۹ تست در سه فایل است: گارد فایل و مسیرها (`tests/test_editor_guard.py`)، پشتیبان‌گیری و بازگردانی (`tests/test_editor_backup.py`)، و ابزارهای آنلاین، تغییر سرویس، نمایش جریانی و متن پنجرهٔ تأیید (`tests/test_online_tools.py`).
+- تست‌های آنلاین با یک سرور نمونهٔ محلی کار می‌کنند و به شبکهٔ بیرونی وصل نمی‌شوند.
+
 ## فایل‌های ذخیره‌شده (در گیت نیستند)
 
 اگر پروژه را به سیستم دیگری می‌برید، این فایل‌ها را هم کپی کنید:
@@ -143,4 +176,12 @@ Ollama باید روی `http://127.0.0.1:11434` روشن باشد. مدل فعا
 - `tools/editor.py` — برنامهٔ اصلی (Tkinter)
 - `tools/editor.cmd` — اجرا روی ویندوز
 - `tools/skills/` — فایل‌های مهارت
+- `tests/` — تست‌های واحد
 - `crew/ollama_crew.py` — نمونهٔ جدا با CrewAI و Ollama
+- `requirements.txt` — وابستگی‌های پایتون (`certifi` برای اتصال امن؛ `crewai` فقط برای نمونهٔ crew و اختیاری)
+- `LICENSE` — لایسنس MIT
+- `README.en.md` — راهنمای انگلیسی
+
+## لایسنس
+
+این پروژه تحت لایسنس MIT منتشر شده است. برای جزئیات فایل [LICENSE](LICENSE) را ببینید.

@@ -1,0 +1,5 @@
+# Optional runtime dependency: reliable CA roots for HTTPS calls to online AI APIs.
+certifi>=2024.2.2
+
+# Only needed to run the separate CrewAI example in crew/ollama_crew.py:
+# crewai
