@@ -11,8 +11,10 @@ Run from the project root:
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -152,16 +154,20 @@ class ToolSpecTests(unittest.TestCase):
         specs = editor.build_online_tool_specs(use_file=True, use_web=False)
         self.assertEqual(
             self.names(specs),
-            ["read_file", "write_file", "edit_file", "list_dir", "make_dir"],
+            [
+                "read_file", "write_file", "edit_file", "list_dir",
+                "make_dir", "list_installed_apps", "open_path", "run_command",
+                "winget_install", "winget_uninstall",
+            ],
         )
 
     def test_web_specs_only(self):
         specs = editor.build_online_tool_specs(use_file=False, use_web=True)
-        self.assertEqual(self.names(specs), ["search_web", "fetch_url"])
+        self.assertEqual(self.names(specs), ["search_web", "fetch_url", "get_weather"])
 
     def test_all_specs(self):
         specs = editor.build_online_tool_specs(True, True)
-        self.assertEqual(len(specs), 7)
+        self.assertEqual(len(specs), 13)
         for spec in specs:
             self.assertEqual(spec["type"], "function")
             fn = spec["function"]
@@ -633,7 +639,11 @@ class ToolLoopTests(OnlineTestCase):
         first_body = self.server.requests[0]["body"]
         self.assertEqual(
             [t["function"]["name"] for t in first_body["tools"]],
-            ["read_file", "write_file", "edit_file", "list_dir", "make_dir"],
+            [
+                "read_file", "write_file", "edit_file", "list_dir",
+                "make_dir", "list_installed_apps", "open_path", "run_command",
+                "winget_install", "winget_uninstall",
+            ],
         )
         sys_msg = first_body["messages"][0]
         self.assertEqual(sys_msg["role"], "system")
@@ -734,7 +744,39 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(fake.tool_calls[0]["tool"], "fetch_url")
         self.assertEqual(fake.tool_calls[0]["url"], "https://example.com")
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
-        self.assertEqual(names, ["search_web", "fetch_url"])
+        self.assertEqual(names, ["search_web", "fetch_url", "get_weather"])
+
+    def test_used_provider_stays_first_in_later_rounds(self):
+        app, fake = make_app(False, True)
+        online = {
+            "use_online": True,
+            "providers": [
+                {"name": "اول", "base_url": self.server.base_url, "model": "m1", "api_key": "k", "enabled": True},
+                {"name": "دوم", "base_url": self.server.base_url, "model": "m2", "api_key": "k", "enabled": True},
+            ],
+        }
+        seen = []
+        original_chat = editor.chat_messages
+        original_used = dict(editor.LAST_ONLINE_USED)
+
+        def fake_chat(model, messages, cancel, online=None, tools=None, tool_calls_out=None, **kwargs):
+            seen.append([p["name"] for p in online["providers"]])
+            if len(seen) == 1:
+                tool_calls_out.append({
+                    "id": "w1", "name": "fetch_url",
+                    "arguments": {"url": "https://example.com"},
+                    "raw": '{"url":"https://example.com"}',
+                })
+                editor.LAST_ONLINE_USED.update(name="دوم", model="m2")
+                return ""
+            return "پاسخ نهایی"
+
+        editor.chat_messages = fake_chat
+        self.addCleanup(lambda: setattr(editor, "chat_messages", original_chat))
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        answer = app._answer_with_tools("هوا", "SYS", "", online, self.cancel, history=[])
+        self.assertEqual(answer, "پاسخ نهایی")
+        self.assertEqual(seen, [["اول", "دوم"], ["دوم", "اول"]])
 
     def test_local_ollama_mode_can_fall_back_to_block_tools(self):
         # Without online config, the old text block protocol still works.
@@ -756,6 +798,125 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(answer, "نتیجه نهایی")
         self.assertEqual(len(fake.tool_calls), 1)
         self.assertEqual(fake.tool_calls[0]["tool"], "read_file")
+
+
+class InstalledAppsTests(unittest.TestCase):
+    def test_format_sorts_dedupes_and_clips(self):
+        text = editor._format_installed_apps([
+            ("Zeta", "2.0"),
+            ("  alpha   app ", "1.5"),
+            ("Alpha App", "1.5"),
+            ("", "1.0"),
+            ("Beta", ""),
+        ])
+        self.assertIn("برنامه‌های نصب‌شده در ویندوز (3 مورد):", text)
+        lines = text.splitlines()[1:]
+        self.assertEqual(lines, ["1. alpha app - 1.5", "2. Beta", "3. Zeta - 2.0"])
+        clipped = editor._format_installed_apps(
+            [("App %d" % i, "1") for i in range(5)], limit=2
+        )
+        self.assertIn("... و 3 مورد دیگر", clipped)
+        self.assertEqual(editor._format_installed_apps([]), "")
+
+    def test_format_clips_long_output(self):
+        apps = [("App %03d " % i + "x" * 200, "1") for i in range(200)]
+        text = editor._format_installed_apps(apps)
+        self.assertTrue(text.endswith("[فهرست طولانی بود؛ فقط بخش اول آورده شد.]"))
+        self.assertLess(len(text), editor.MAX_INSTALLED_APPS_CHARS + 200)
+
+    def test_only_read_access_and_skips_updates(self):
+        class FakeKey:
+            def __init__(self, children=None, values=None):
+                self.children = children or {}
+                self.values = values or {}
+
+        key_read = 1
+        key_write = 2
+        wow64 = 4
+        wow32 = 8
+        hklm, hkcu = "HKLM", "HKCU"
+        access_used = []
+        closed = []
+
+        child_app = FakeKey(values={
+            "DisplayName": "Demo App", "DisplayVersion": "1.2",
+        })
+        child_update = FakeKey(values={
+            "DisplayName": "Update KB1", "ReleaseType": "Update",
+        })
+        child_system = FakeKey(values={
+            "DisplayName": "Hidden Part", "SystemComponent": 1,
+        })
+        child_parent = FakeKey(values={
+            "DisplayName": "Child Part", "ParentKeyName": "Parent",
+        })
+        uninstall = FakeKey(children={
+            "app": child_app,
+            "upd": child_update,
+            "sys": child_system,
+            "child": child_parent,
+        })
+        hive_keys = {
+            (hklm, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, key_read | wow64): uninstall,
+            (hkcu, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, key_read | wow32): FakeKey(),
+        }
+
+        class FakeWinreg:
+            HKEY_LOCAL_MACHINE = hklm
+            HKEY_CURRENT_USER = hkcu
+            KEY_READ = key_read
+            KEY_WOW64_64KEY = wow64
+            KEY_WOW64_32KEY = wow32
+
+            def OpenKey(self, key, name, reserved=0, access=0):
+                access_used.append(access)
+                if isinstance(key, str):
+                    full = hive_keys.get((key, name, reserved, access))
+                else:
+                    full = uninstall.children.get(name)
+                if full is None:
+                    raise OSError("not found")
+                return full
+
+            def EnumKey(self, key, index):
+                names = list(key.children)
+                if index >= len(names):
+                    raise OSError("no more")
+                return names[index]
+
+            def QueryValueEx(self, key, name):
+                if name not in key.values:
+                    raise OSError("missing")
+                return key.values[name], 1
+
+            def CloseKey(self, key):
+                closed.append(key)
+
+        ok, msg = editor.list_installed_apps(FakeWinreg())
+        self.assertTrue(ok)
+        self.assertIn("Demo App - 1.2", msg)
+        self.assertNotIn("Update KB1", msg)
+        self.assertNotIn("Hidden Part", msg)
+        self.assertNotIn("Child Part", msg)
+        self.assertTrue(access_used)
+        for access in access_used:
+            self.assertFalse(access & key_write)
+        self.assertTrue(closed)
+
+    def test_no_apps_found_returns_error(self):
+        class EmptyWinreg:
+            HKEY_LOCAL_MACHINE = "HKLM"
+            HKEY_CURRENT_USER = "HKCU"
+            KEY_READ = 1
+            KEY_WOW64_64KEY = 4
+            KEY_WOW64_32KEY = 8
+
+            def OpenKey(self, *args, **kwargs):
+                raise OSError("not found")
+
+        ok, msg = editor.list_installed_apps(EmptyWinreg())
+        self.assertFalse(ok)
+        self.assertIn("پیدا نشد", msg)
 
 
 class ApprovalDetailTests(unittest.TestCase):
@@ -820,6 +981,711 @@ class ApprovalDetailTests(unittest.TestCase):
             "edit_file", self.path("a.txt"), {"old": "حذف", "new": ""}
         )
         self.assertIn("متن جدید (+):\n(خالی)", detail)
+
+    def test_run_command_shows_command_and_limits(self):
+        detail = editor.approval_detail(
+            "run_command", self.path("."),
+            {"command": "python test.py", "cwd": "sub", "timeout": "15"},
+        )
+        self.assertIn("python test.py", detail)
+        self.assertIn("پوشهٔ کاری: sub", detail)
+        self.assertIn("مهلت زمانی: 15 ثانیه", detail)
+        self.assertIn("روی سیستم اجرا می‌شود", detail)
+
+    def test_run_command_default_cwd_text(self):
+        detail = editor.approval_detail("run_command", self.path("."), {"command": "dir"})
+        self.assertIn("پوشهٔ کاری: پوشهٔ پروژه", detail)
+        self.assertIn("مهلت زمانی: 30 ثانیه", detail)
+
+    def test_winget_install_detail(self):
+        detail = editor.approval_detail(
+            "winget_install", self.ws, {"package": "Google.Chrome"}
+        )
+        self.assertIn("کار: نصب برنامه", detail)
+        self.assertIn("شناسهٔ بسته: Google.Chrome", detail)
+        self.assertIn("منبع: winget", detail)
+        self.assertIn("مهلت زمانی: 300 ثانیه", detail)
+
+    def test_winget_uninstall_detail(self):
+        detail = editor.approval_detail(
+            "winget_uninstall", self.ws, {"package": "7zip.7zip", "timeout": "60"}
+        )
+        self.assertIn("کار: حذف برنامه", detail)
+        self.assertIn("شناسهٔ بسته: 7zip.7zip", detail)
+        self.assertNotIn("منبع:", detail)
+        self.assertIn("مهلت زمانی: 60 ثانیه", detail)
+        self.assertIn("حذف می‌کند", detail)
+
+    def test_open_path_url_detail(self):
+        detail = editor.approval_detail(
+            "open_path", "https://example.com", {"target": "https://example.com"}
+        )
+        self.assertIn("هدف: https://example.com", detail)
+        self.assertIn("مرورگر پیش‌فرض", detail)
+
+    def test_open_path_program_detail(self):
+        detail = editor.approval_detail("open_path", "notepad", {"target": "notepad"})
+        self.assertIn("هدف: notepad", detail)
+        self.assertIn("برنامهٔ پیش‌فرض ویندوز", detail)
+
+
+class RunCommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = tmp.name
+        self.log_path = os.path.join(self.ws, "command_log.jsonl")
+
+    def py(self, code):
+        return '"%s" -c "%s"' % (sys.executable, code)
+
+    def read_log(self):
+        return read_log_entries(self.log_path)
+
+    def test_runs_command_and_writes_log(self):
+        ok, msg = editor.run_command(
+            {"command": "echo hello", "cwd": "."}, self.ws, log_path=self.log_path
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("hello", msg)
+        self.assertIn("کد خروج 0", msg)
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["command"], "echo hello")
+        self.assertTrue(entries[0]["approved"])
+        self.assertTrue(entries[0]["ok"])
+        self.assertEqual(entries[0]["exit_code"], 0)
+        self.assertEqual(entries[0]["cwd"], os.path.abspath(self.ws))
+
+    def test_cwd_subfolder_is_used(self):
+        sub = os.path.join(self.ws, "sub")
+        os.makedirs(sub)
+        ok, msg = editor.run_command(
+            {"command": "echo hi > out.txt", "cwd": "sub"}, self.ws,
+            log_path=self.log_path,
+        )
+        self.assertTrue(ok, msg)
+        self.assertTrue(os.path.isfile(os.path.join(sub, "out.txt")))
+        self.assertFalse(os.path.isfile(os.path.join(self.ws, "out.txt")))
+
+    def test_cwd_outside_project_rejected(self):
+        ok, msg = editor.run_command(
+            {"command": "echo hi", "cwd": ".."}, self.ws, log_path=self.log_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("مجاز نیست", msg)
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["ok"])
+
+    def test_nonzero_exit_code(self):
+        ok, msg = editor.run_command(
+            {"command": self.py("import sys; sys.exit(3)")}, self.ws,
+            log_path=self.log_path,
+        )
+        self.assertFalse(ok)
+        self.assertIn("3", msg)
+        entry = self.read_log()[0]
+        self.assertEqual(entry["exit_code"], 3)
+        self.assertFalse(entry["ok"])
+
+    def test_timeout_stops_command(self):
+        start = time.time()
+        ok, msg = editor.run_command(
+            {"command": self.py("import time; time.sleep(10)"), "timeout": "1"},
+            self.ws, log_path=self.log_path,
+        )
+        elapsed = time.time() - start
+        self.assertFalse(ok)
+        self.assertIn("مهلت زمانی", msg)
+        self.assertLess(elapsed, 8)
+        entry = self.read_log()[0]
+        self.assertTrue(entry["timed_out"])
+        self.assertEqual(entry["timeout"], 1)
+
+    def test_output_is_clipped(self):
+        ok, msg = editor.run_command(
+            {"command": self.py("print('x' * 30000)")}, self.ws,
+            log_path=self.log_path,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("خروجی طولانی بود", msg)
+        self.assertLess(len(msg), editor.MAX_COMMAND_OUTPUT_CHARS + 500)
+
+    def test_timeout_value_is_limited(self):
+        self.assertEqual(editor._command_timeout(None), 30)
+        self.assertEqual(editor._command_timeout("abc"), 30)
+        self.assertEqual(editor._command_timeout("5"), 5)
+        self.assertEqual(editor._command_timeout("0"), 1)
+        self.assertEqual(editor._command_timeout("999"), 120)
+
+    def test_cancel_event_stops_command(self):
+        cancel = threading.Event()
+        cancel.set()
+        ok, msg = editor.run_command(
+            {"command": self.py("import time; time.sleep(10)"), "timeout": "10"},
+            self.ws, cancel_event=cancel, log_path=self.log_path,
+        )
+        self.assertFalse(ok)
+        self.assertIn("متوقف شد", msg)
+        self.assertTrue(self.read_log()[0]["cancelled"])
+
+    def test_empty_command_rejected_and_logged(self):
+        ok, msg = editor.run_command({"command": "   "}, self.ws, log_path=self.log_path)
+        self.assertFalse(ok)
+        self.assertIn("دستور داده نشده", msg)
+        self.assertFalse(self.read_log()[0]["ok"])
+
+
+def read_log_entries(path):
+    with open(path, "r", encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def patch_winget(test, code):
+    """Replace winget with a small Python program for one test."""
+    old_find = editor._find_winget
+    old_argv = editor._winget_argv
+    editor._find_winget = lambda: sys.executable
+    editor._winget_argv = lambda action, package, source="winget": [
+        sys.executable, "-c", code
+    ]
+    test.addCleanup(lambda: setattr(editor, "_find_winget", old_find))
+    test.addCleanup(lambda: setattr(editor, "_winget_argv", old_argv))
+
+
+class ApprovalCase(unittest.TestCase):
+    """Shared setup for tool approval tests without Tk."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = tmp.name
+        self.old_base = editor.BASE_DIR
+        self.old_log = editor.COMMAND_LOG_PATH
+        editor.BASE_DIR = self.ws
+        editor.COMMAND_LOG_PATH = os.path.join(self.ws, "command_log.jsonl")
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        editor.BASE_DIR = self.old_base
+        editor.COMMAND_LOG_PATH = self.old_log
+
+    def make_app(self, allow):
+        class FakeRoot:
+            def after(self, delay, fn):
+                fn()
+
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = FakeRoot()
+        app.append_step = lambda *a, **k: None
+        app.append_chat = lambda *a, **k: None
+        app._ask_approval = lambda *a, **k: allow
+        return app
+
+    def read_log(self):
+        return read_log_entries(editor.COMMAND_LOG_PATH)
+
+
+class CommandApprovalTests(ApprovalCase):
+    def test_denied_command_not_run_and_logged(self):
+        app = self.make_app(False)
+        result = app._handle_tool(
+            {"tool": "run_command", "command": "echo hi > marker.txt"},
+            threading.Event(),
+        )
+        self.assertIn("اجازه نداد", result)
+        self.assertFalse(os.path.isfile(os.path.join(self.ws, "marker.txt")))
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["approved"])
+        self.assertEqual(entries[0]["command"], "echo hi > marker.txt")
+
+    def test_approved_command_runs_and_logs(self):
+        app = self.make_app(True)
+        result = app._handle_tool(
+            {"tool": "run_command", "command": "echo hi"}, threading.Event()
+        )
+        self.assertNotIn("اجازه نداد", result)
+        self.assertIn("hi", result)
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["approved"])
+        self.assertTrue(entries[0]["ok"])
+
+
+class WingetTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = tmp.name
+        self.log_path = os.path.join(self.ws, "command_log.jsonl")
+
+    def patch_winget(self, code):
+        patch_winget(self, code)
+
+    def read_log(self):
+        return read_log_entries(self.log_path)
+
+    def test_argv_install_and_uninstall(self):
+        install = editor._winget_argv("install", "Google.Chrome")
+        self.assertEqual(install[0], "winget")
+        self.assertEqual(install[1:4], ["install", "--id", "Google.Chrome"])
+        self.assertIn("--exact", install)
+        self.assertIn("--accept-package-agreements", install)
+        self.assertIn("--accept-source-agreements", install)
+        self.assertEqual(install[install.index("--source") + 1], "winget")
+        uninstall = editor._winget_argv("uninstall", "7zip.7zip")
+        self.assertEqual(uninstall[1:4], ["uninstall", "--id", "7zip.7zip"])
+        self.assertNotIn("--source", uninstall)
+        self.assertIn("--disable-interactivity", uninstall)
+
+    def test_package_validation(self):
+        self.assertEqual(editor._winget_package({"package": " Google.Chrome "})[0], "Google.Chrome")
+        for bad in ("", "   ", "-bad", "a;b", "a|b", "a\nb", "x" * 201):
+            package, err = editor._winget_package({"package": bad})
+            self.assertEqual(package, "")
+            self.assertTrue(err)
+
+    def test_source_validation(self):
+        self.assertEqual(editor._winget_source({}), ("winget", None))
+        self.assertEqual(editor._winget_source({"source": "msstore"}), ("msstore", None))
+        for bad in ("-x", "bad source", "a;b"):
+            self.assertTrue(editor._winget_source({"source": bad})[1])
+
+    def test_timeout_limits(self):
+        self.assertEqual(editor._winget_timeout(None), 300)
+        self.assertEqual(editor._winget_timeout("abc"), 300)
+        self.assertEqual(editor._winget_timeout("60"), 60)
+        self.assertEqual(editor._winget_timeout("0"), 1)
+        self.assertEqual(editor._winget_timeout("9999"), 900)
+
+    def test_install_runs_and_logs(self):
+        self.patch_winget("print('Found Google Chrome')")
+        ok, msg = editor.winget_action(
+            "install", {"package": "Google.Chrome"}, self.ws, log_path=self.log_path
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("نصب شد", msg)
+        self.assertIn("Found Google Chrome", msg)
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["tool"], "winget_install")
+        self.assertEqual(entry["action"], "install")
+        self.assertEqual(entry["package"], "Google.Chrome")
+        self.assertEqual(entry["source"], "winget")
+        self.assertTrue(entry["approved"])
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["exit_code"], 0)
+
+    def test_uninstall_failure_is_logged(self):
+        self.patch_winget("import sys; print('not found'); sys.exit(2)")
+        ok, msg = editor.winget_action(
+            "uninstall", {"package": "7zip.7zip"}, self.ws, log_path=self.log_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("2", msg)
+        entry = self.read_log()[0]
+        self.assertEqual(entry["tool"], "winget_uninstall")
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["exit_code"], 2)
+
+    def test_timeout_stops_winget(self):
+        self.patch_winget("import time; time.sleep(10)")
+        start = time.time()
+        ok, msg = editor.winget_action(
+            "install", {"package": "Google.Chrome", "timeout": "1"},
+            self.ws, log_path=self.log_path,
+        )
+        self.assertFalse(ok)
+        self.assertIn("مهلت زمانی", msg)
+        self.assertLess(time.time() - start, 8)
+        entry = self.read_log()[0]
+        self.assertTrue(entry["timed_out"])
+        self.assertEqual(entry["timeout"], 1)
+
+    def test_cancel_event_stops_winget(self):
+        self.patch_winget("import time; time.sleep(10)")
+        cancel = threading.Event()
+        cancel.set()
+        ok, msg = editor.winget_action(
+            "install", {"package": "Google.Chrome", "timeout": "10"},
+            self.ws, cancel_event=cancel, log_path=self.log_path,
+        )
+        self.assertFalse(ok)
+        self.assertIn("متوقف شد", msg)
+        self.assertTrue(self.read_log()[0]["cancelled"])
+
+    def test_missing_winget_gives_clear_error(self):
+        old_find = editor._find_winget
+        editor._find_winget = lambda: ""
+        self.addCleanup(lambda: setattr(editor, "_find_winget", old_find))
+        ok, msg = editor.winget_action(
+            "install", {"package": "Google.Chrome"}, self.ws, log_path=self.log_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("winget", msg)
+        entry = self.read_log()[0]
+        self.assertFalse(entry["ok"])
+        self.assertTrue(entry["approved"])
+
+    def test_output_is_clipped(self):
+        self.patch_winget("print('x' * 30000)")
+        ok, msg = editor.winget_action(
+            "install", {"package": "Google.Chrome"}, self.ws, log_path=self.log_path
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("خروجی طولانی بود", msg)
+        self.assertLess(len(msg), editor.MAX_WINGET_OUTPUT_CHARS + 500)
+
+    def test_empty_package_rejected_and_logged(self):
+        ok, msg = editor.winget_action(
+            "install", {"package": "  "}, self.ws, log_path=self.log_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("داده نشده", msg)
+        entry = self.read_log()[0]
+        self.assertFalse(entry["ok"])
+        self.assertFalse(entry["approved"])
+
+
+class WingetApprovalTests(ApprovalCase):
+    def test_denied_winget_install_not_run_and_logged(self):
+        called = []
+        old = editor.winget_action
+        editor.winget_action = lambda *a, **k: called.append(a) or (True, "ok")
+        self.addCleanup(lambda: setattr(editor, "winget_action", old))
+        app = self.make_app(False)
+        result = app._handle_tool(
+            {"tool": "winget_install", "package": "Google.Chrome"},
+            threading.Event(),
+        )
+        self.assertIn("اجازه نداد", result)
+        self.assertEqual(called, [])
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["approved"])
+        self.assertEqual(entries[0]["package"], "Google.Chrome")
+        self.assertEqual(entries[0]["tool"], "winget_install")
+
+    def test_approved_winget_uninstall_runs_and_logs(self):
+        patch_winget(self, "print('Uninstalled')")
+        app = self.make_app(True)
+        result = app._handle_tool(
+            {"tool": "winget_uninstall", "package": "7zip.7zip"},
+            threading.Event(),
+        )
+        self.assertNotIn("اجازه نداد", result)
+        self.assertIn("Uninstalled", result)
+        entries = self.read_log()
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["approved"])
+        self.assertTrue(entries[0]["ok"])
+        self.assertEqual(entries[0]["tool"], "winget_uninstall")
+
+    def test_invalid_package_does_not_ask_approval_or_log_approved(self):
+        asked = []
+        app = self.make_app(True)
+        app._ask_approval = lambda *a, **k: asked.append(a) or True
+        result = app._handle_tool(
+            {"tool": "winget_install", "package": "-bad"}, threading.Event()
+        )
+        self.assertIn("خطا", result)
+        self.assertEqual(asked, [])
+        entry = self.read_log()[0]
+        self.assertFalse(entry["approved"])
+        self.assertFalse(entry["ok"])
+
+
+class OpenTargetTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ws = tmp.name
+        self.log_path = os.path.join(self.ws, "command_log.jsonl")
+        self.opened = []
+        self.launched = []
+        old_open = editor._system_open
+        old_launch = editor._launch_program
+        editor._system_open = lambda target: self.opened.append(target)
+        editor._launch_program = lambda exe: self.launched.append(exe)
+        self.addCleanup(lambda: setattr(editor, "_system_open", old_open))
+        self.addCleanup(lambda: setattr(editor, "_launch_program", old_launch))
+
+    def patch_which(self, value):
+        old = editor.shutil.which
+        editor.shutil.which = lambda name: value
+        self.addCleanup(lambda: setattr(editor.shutil, "which", old))
+
+    def read_log(self):
+        return read_log_entries(self.log_path)
+
+    def test_url_is_opened_and_logged(self):
+        ok, msg = editor.open_target(
+            {"target": "https://example.com/page"}, self.ws, log_path=self.log_path
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.opened, ["https://example.com/page"])
+        self.assertIn("باز شد", msg)
+        entry = self.read_log()[0]
+        self.assertEqual(entry["tool"], "open_path")
+        self.assertTrue(entry["approved"])
+        self.assertTrue(entry["ok"])
+        self.assertEqual(entry["target"], "https://example.com/page")
+
+    def test_file_inside_folder_is_opened(self):
+        target = os.path.join(self.ws, "note.txt")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("x")
+        ok, msg = editor.open_target(
+            {"target": "note.txt"}, self.ws, log_path=self.log_path
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.opened, [os.path.abspath(target)])
+        self.assertTrue(self.read_log()[0]["ok"])
+
+    def test_file_outside_folder_is_blocked(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        target = os.path.join(other.name, "secret.txt")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("x")
+        ok, msg = editor.open_target({"target": target}, self.ws, log_path=self.log_path)
+        self.assertFalse(ok)
+        self.assertIn("مجاز نیست", msg)
+        self.assertEqual(self.opened, [])
+        self.assertFalse(self.read_log()[0]["ok"])
+
+    def test_missing_file_gives_error(self):
+        ok, msg = editor.open_target({"target": "missing.txt"}, self.ws, log_path=self.log_path)
+        self.assertFalse(ok)
+        self.assertIn("پیدا نشد", msg)
+        self.assertEqual(self.opened, [])
+
+    def test_program_name_uses_which_and_launches_detached(self):
+        self.patch_which(r"C:\Windows\System32\notepad.exe")
+        ok, msg = editor.open_target({"target": "notepad"}, self.ws, log_path=self.log_path)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.launched, [r"C:\Windows\System32\notepad.exe"])
+        self.assertEqual(self.opened, [])
+        self.assertTrue(self.read_log()[0]["ok"])
+
+    def test_program_name_without_which_uses_system_open(self):
+        self.patch_which(None)
+        ok, msg = editor.open_target({"target": "winword"}, self.ws, log_path=self.log_path)
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.opened, ["winword"])
+
+    def test_failed_system_open_is_reported(self):
+        def boom(target):
+            raise OSError("no program")
+        editor._system_open = boom
+        ok, msg = editor.open_target(
+            {"target": "https://example.com"}, self.ws, log_path=self.log_path
+        )
+        self.assertFalse(ok)
+        self.assertIn("ناموفق", msg)
+        self.assertFalse(self.read_log()[0]["ok"])
+
+    def test_bad_targets_are_rejected_and_logged(self):
+        for bad in ({"target": "   "}, {}, {"target": "a\nb"}, {"target": "http://"},
+                    {"target": "https://a b.com"}, {"target": "x" * 2001}):
+            ok, msg = editor.open_target(bad, self.ws, log_path=self.log_path)
+            self.assertFalse(ok)
+            self.assertIn("خطا", msg)
+            self.assertFalse(self.read_log()[-1]["approved"])
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.launched, [])
+
+
+class OpenPathApprovalTests(ApprovalCase):
+    def test_denied_open_not_run_and_logged(self):
+        called = []
+        old = editor.open_target
+        editor.open_target = lambda *a, **k: called.append(a) or (True, "ok")
+        self.addCleanup(lambda: setattr(editor, "open_target", old))
+        app = self.make_app(False)
+        result = app._handle_tool(
+            {"tool": "open_path", "target": "note.txt"}, threading.Event()
+        )
+        self.assertIn("اجازه نداد", result)
+        self.assertEqual(called, [])
+        entry = self.read_log()[0]
+        self.assertEqual(entry["tool"], "open_path")
+        self.assertFalse(entry["approved"])
+        self.assertEqual(entry["target"], "note.txt")
+
+    def test_approved_open_runs_and_logs(self):
+        opened = []
+        old_open = editor._system_open
+        editor._system_open = lambda target: opened.append(target)
+        self.addCleanup(lambda: setattr(editor, "_system_open", old_open))
+        app = self.make_app(True)
+        result = app._handle_tool(
+            {"tool": "open_path", "target": "https://example.com"}, threading.Event()
+        )
+        self.assertNotIn("اجازه نداد", result)
+        self.assertEqual(opened, ["https://example.com"])
+        entry = self.read_log()[0]
+        self.assertTrue(entry["approved"])
+        self.assertTrue(entry["ok"])
+
+    def test_empty_target_does_not_ask_approval(self):
+        asked = []
+        app = self.make_app(True)
+        app._ask_approval = lambda *a, **k: asked.append(a) or True
+        result = app._handle_tool({"tool": "open_path", "target": "  "}, threading.Event())
+        self.assertIn("خطا", result)
+        self.assertEqual(asked, [])
+        self.assertFalse(self.read_log()[0]["approved"])
+
+
+class WebSearchTests(unittest.TestCase):
+    DDG_HTML = (
+        '<div class="result results_links">'
+        '<h2 class="result__title"><a rel="nofollow" class="result__a" '
+        'href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ffa.wikipedia.org%2Fwiki%2F%25D8%25AA%25D9%2587%25D8%25B1%25D8%25A7%25D9%2586&amp;rut=x">'
+        'تهران - ویکی‌پدیا</a></h2>'
+        '<a class="result__snippet" href="#">پایتخت <b>ایران</b> است.</a>'
+        '</div>'
+    )
+    BING_RSS = (
+        '<?xml version="1.0"?><rss><channel><item><title>خبر</title>'
+        '<link>https://example.com/a</link><description>متن</description></item>'
+        '</channel></rss>'
+    )
+
+    def patch_get(self, pages):
+        calls = []
+
+        def fake_get(url, timeout=20, cancel_event=None):
+            calls.append(url)
+            return pages(url)
+
+        original = editor._http_get
+        editor._http_get = fake_get
+        self.addCleanup(lambda: setattr(editor, "_http_get", original))
+        return calls
+
+    def test_persian_query_uses_duckduckgo_and_decodes_link(self):
+        calls = self.patch_get(lambda url: self.DDG_HTML)
+        text = editor._search_web("پایتخت ایران چیست")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("https://html.duckduckgo.com/html/?q="))
+        self.assertIn("تهران - ویکی‌پدیا", text)
+        self.assertIn("https://fa.wikipedia.org/wiki/%D8%AA%D9%87%D8%B1%D8%A7%D9%86", text)
+        self.assertIn("پایتخت ایران است.", text)
+
+    def test_falls_back_to_bing_rss_when_duckduckgo_is_empty(self):
+        calls = self.patch_get(lambda url: "" if "duckduckgo" in url else self.BING_RSS)
+        text = editor._search_web("خبر تازه")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("خبر", text)
+        self.assertIn("https://example.com/a", text)
+
+    def test_no_result_message(self):
+        self.patch_get(lambda url: "" if "duckduckgo" in url else "<rss><channel></channel></rss>")
+        self.assertIn("پیدا نشد", editor._search_web("هیچ"))
+
+
+class ProviderOrderTests(unittest.TestCase):
+    def online(self):
+        return {
+            "use_online": True,
+            "providers": [
+                {"name": "a", "model": "m1"},
+                {"name": "b", "model": "m2"},
+            ],
+        }
+
+    def test_used_provider_moves_first_without_changing_original(self):
+        online = self.online()
+        out = editor._prefer_online_provider(online, "b", "m2")
+        self.assertEqual([p["name"] for p in out["providers"]], ["b", "a"])
+        self.assertEqual([p["name"] for p in online["providers"]], ["a", "b"])
+
+    def test_same_unknown_or_missing_provider_keeps_order(self):
+        online = self.online()
+        self.assertIs(editor._prefer_online_provider(online, "a", "m1"), online)
+        self.assertIs(editor._prefer_online_provider(online, "x", "m9"), online)
+        self.assertIs(editor._prefer_online_provider(None, "a", "m1"), None)
+
+
+class WeatherToolTests(unittest.TestCase):
+    GEO = json.dumps({
+        "results": [{
+            "name": "نیشابور", "latitude": 36.21, "longitude": 58.8,
+            "admin1": "خراسان رضوی", "country": "ایران",
+        }]
+    }, ensure_ascii=False)
+    FORECAST = json.dumps({
+        "daily": {
+            "time": ["2026-12-26", "2026-12-27", "2026-12-29"],
+            "weather_code": [1, 0, 61],
+            "temperature_2m_max": [2.3, 3.6, 5.9],
+            "temperature_2m_min": [-5.0, -5.2, -1.0],
+            "precipitation_probability_max": [0, 0, 13],
+            "precipitation_sum": [0, 0, 0.6],
+        }
+    })
+
+    def patch_get(self, geo=None):
+        calls = []
+
+        def fake_get(url, timeout=20, cancel_event=None):
+            calls.append(url)
+            if "geocoding-api" in url:
+                return self.GEO if geo is None else geo
+            return self.FORECAST
+
+        original = editor._http_get
+        editor._http_get = fake_get
+        self.addCleanup(lambda: setattr(editor, "_http_get", original))
+        return calls
+
+    def test_forecast_formats_persian_days_and_values(self):
+        calls = self.patch_get()
+        text = editor._get_weather("نیشابور", 7)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("geocoding-api.open-meteo.com", calls[0])
+        self.assertIn("api.open-meteo.com", calls[1])
+        self.assertIn("forecast_days=7", calls[1])
+        self.assertIn("پیش‌بینی هوای نیشابور، خراسان رضوی، ایران", text)
+        self.assertIn(
+            "- شنبه 5 دی 1405: عمدتاً صاف | بیشینه 2 | کمینه -5 | احتمال بارش 0٪ | بارش 0.0 میلی‌متر",
+            text,
+        )
+        self.assertIn(
+            "- سه‌شنبه 8 دی 1405: باران سبک | بیشینه 6 | کمینه -1 | احتمال بارش 13٪ | بارش 0.6 میلی‌متر",
+            text,
+        )
+        self.assertIn("منبع: Open-Meteo", text)
+
+    def test_days_are_limited_and_default_is_seven(self):
+        calls = self.patch_get()
+        editor._get_weather("نیشابور", 50)
+        self.assertIn("forecast_days=10", calls[1])
+        calls = self.patch_get()
+        editor._get_weather("نیشابور", "بدون عدد")
+        self.assertIn("forecast_days=7", calls[1])
+
+    def test_unknown_city_raises(self):
+        self.patch_get(geo=json.dumps({"results": []}))
+        with self.assertRaises(ValueError) as ctx:
+            editor._get_weather("جای ناشناخته")
+        self.assertIn("پیدا نشد", str(ctx.exception))
+
+    def test_execute_web_tool_dispatches_weather(self):
+        self.patch_get()
+        ok, text = editor.execute_web_tool({"tool": "get_weather", "city": "نیشابور"})
+        self.assertTrue(ok)
+        self.assertIn("Open-Meteo", text)
+
+    def test_execute_web_tool_needs_city(self):
+        ok, text = editor.execute_web_tool({"tool": "get_weather", "city": " "})
+        self.assertFalse(ok)
+        self.assertIn("خطا", text)
 
 
 if __name__ == "__main__":

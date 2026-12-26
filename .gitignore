@@ -5,4 +5,6 @@ __pycache__/
 .editor_backups/
 tools/online_config.json
 tools/chat_history.json
+tools/conversations.json
+tools/command_log.jsonl
 tools/skills_config.json

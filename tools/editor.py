@@ -6,12 +6,17 @@ Simple questions get a direct answer in one request.
 Only questions that need analysis are split into steps and run one by one.
 """
 
+import datetime
 import difflib
 import html as html_lib
 import json
+import locale
 import os
 import re
+import shutil
 import ssl
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -19,7 +24,8 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
+from html.parser import HTMLParser
 
 
 BASE = "http://127.0.0.1:11434"
@@ -27,6 +33,8 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(APP_DIR)
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "online_config.json")
 HISTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chat_history.json")
+CONVERSATIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conversations.json")
+COMMAND_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "command_log.jsonl")
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
 ONLINE_TIMEOUT = 90
@@ -52,7 +60,12 @@ FILE_TOOL_SYSTEM = (
     '{"tool": "read_file", "path": "مسیر کامل فایل"}\n'
     "[[/FILE_TOOL]]\n"
     "ابزارها: read_file (path)، write_file (path و content)، edit_file (path و old و new)، "
-    "list_dir (path)، make_dir (path). هر بار فقط یک ابزار را صدا بزن. "
+    "list_dir (path)، make_dir (path)، list_installed_apps (بدون آرگومان)، "
+    "open_path (target)، run_command (command و cwd و timeout)، "
+    "winget_install (package و source و timeout)، "
+    "winget_uninstall (package و timeout). هر بار فقط یک ابزار را صدا بزن. "
+    "دستور run_command و ابزارهای winget فقط بعد از تأیید کاربر اجرا می‌شوند و خروجی آن‌ها محدود است. "
+    "در ابزارهای winget، شناسهٔ دقیق بستهٔ winget را بده (مثل Google.Chrome). "
     "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
     "مسیرها را نسبت به پوشهٔ کاری پروژه بنویس؛ مسیر بیرون از پوشهٔ کاری مجاز نیست. "
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
@@ -61,21 +74,30 @@ FILE_TOOL_SYSTEM = (
 
 NATIVE_TOOL_SYSTEM = (
     "برای کار با فایل یا وب از ابزارهای تعریف‌شده استفاده کن. "
-    "هر ابزار را با آرگومان درست صدا بزن و بعد از دیدن نتیجه، ادامه بده یا جواب نهایی را بنویس."
+    "هر ابزار را با آرگومان درست صدا بزن و بعد از دیدن نتیجه، ادامه بده یا جواب نهایی را بنویس. "
+    "فقط از نتیجهٔ واقعی ابزار استفاده کن. "
+    "اگر نتیجهٔ ابزار وب نامربوط یا خالی بود یا خطا داد، حدس نزن و اطلاعات از خودت نساز؛ "
+    "صادقانه بگو که اطلاعات درستی پیدا نشد. "
+    "اگر ممکن است جست‌وجو یا نشانی دیگری را امتحان کن. "
+    "برای پرسش آب‌وهوا از get_weather استفاده کن، تاریخ هر روز را بنویس، منبع را بگو "
+    "و بگو که پیش‌بینی ممکن است تغییر کند."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
 TOOL_NAMES = (
-    "search_web", "fetch_url", "read_file", "write_file",
-    "edit_file", "list_dir", "make_dir",
+    "search_web", "fetch_url", "get_weather", "read_file", "write_file",
+    "edit_file", "list_dir", "make_dir", "list_installed_apps",
+    "open_path", "run_command", "winget_install", "winget_uninstall",
 )
 ALT_TOOL_RE = re.compile(
     r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
 )
 ARG_NAME = {
-    "search_web": "query", "fetch_url": "url",
+    "search_web": "query", "fetch_url": "url", "get_weather": "city",
     "read_file": "path", "write_file": "path", "edit_file": "path",
-    "list_dir": "path", "make_dir": "path",
+    "list_dir": "path", "make_dir": "path", "list_installed_apps": "",
+    "open_path": "target", "run_command": "command", "winget_install": "package",
+    "winget_uninstall": "package",
 }
 
 WEB_TOOL_SYSTEM = (
@@ -84,13 +106,20 @@ WEB_TOOL_SYSTEM = (
     "[[WEB_TOOL]]\n"
     '{"tool": "search_web", "query": "عبارت جست‌وجو"}\n'
     "[[/WEB_TOOL]]\n"
-    "ابزارها: search_web (query) برای جست‌وجوی وب، fetch_url (url) برای خواندن یک صفحه وب. "
+    "ابزارها: search_web (query) برای جست‌وجوی وب، fetch_url (url) برای خواندن یک صفحه وب، "
+    "get_weather (city و days) برای پیش‌بینی هوای یک شهر. "
+    "برای پرسش آب‌وهوا از get_weather استفاده کن و تاریخ هر روز را بنویس. "
     "هر بار فقط یک ابزار را صدا بزن. "
-    "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس."
+    "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
+    "فقط از نتیجهٔ واقعی ابزار استفاده کن و منبع را بگو. "
+    "اگر نتیجهٔ جست‌وجو نامربوط یا خالی بود یا صفحه باز نشد، حدس نزن و اطلاعات از خودت نساز؛ "
+    "صادقانه بگو که اطلاعات درستی پیدا نشد. "
+    "اگر ممکن است جست‌وجو یا نشانی دیگری را امتحان کن."
 )
 
 WEB_LABELS = {
     "fetch_url": "خواندن صفحه وب",
+    "get_weather": "خواندن پیش‌بینی هوا",
     "search_web": "جست‌وجوی وب",
 }
 
@@ -102,7 +131,19 @@ TOOL_LABELS = {
     "edit_file": "ویرایش فایل",
     "list_dir": "دیدن لیست پوشه",
     "make_dir": "ساختن پوشه جدید",
+    "list_installed_apps": "خواندن فهرست برنامه‌های نصب‌شده",
+    "open_path": "باز کردن فایل، پوشه، نشانی وب یا برنامه",
+    "run_command": "اجرای دستور",
+    "winget_install": "نصب برنامه با winget",
+    "winget_uninstall": "حذف برنامه با winget",
 }
+
+# winget tools: tool name -> winget action
+WINGET_TOOLS = {
+    "winget_install": "install",
+    "winget_uninstall": "uninstall",
+}
+WINGET_ACTIONS = {"install": "نصب", "uninstall": "حذف"}
 
 MAX_READ_BYTES = 200000
 MAX_READ_CHARS = 20000
@@ -111,7 +152,7 @@ MAX_WRITE_CHARS = 2000000
 # Files the model must never read or change (API keys, chat history, settings).
 BLOCKED_FILES = tuple(
     os.path.normcase(os.path.realpath(p))
-    for p in (CONFIG_PATH, HISTORY_PATH, SKILLS_CONFIG_PATH)
+    for p in (CONFIG_PATH, HISTORY_PATH, CONVERSATIONS_PATH, SKILLS_CONFIG_PATH)
 )
 WRITE_TOOLS = ("write_file", "edit_file")
 BACKUP_DIR_NAME = ".editor_backups"
@@ -429,6 +470,26 @@ def _online_timeout(provider):
     return ONLINE_TIMEOUT if key else ONLINE_FREE_TIMEOUT
 
 
+def _prefer_online_provider(online, name, model):
+    """Copy the online config with the used provider moved to the front."""
+    providers = online.get("providers") if isinstance(online, dict) else None
+    if not isinstance(providers, list) or not providers:
+        return online
+    used = None
+    for p in providers:
+        if not isinstance(p, dict):
+            continue
+        p_name = (p.get("name") or p.get("model") or "API").strip()
+        if p_name == name and (p.get("model") or "").strip() == model:
+            used = p
+            break
+    if used is None or providers[0] is used:
+        return online
+    out = dict(online)
+    out["providers"] = [used] + [p for p in providers if p is not used]
+    return out
+
+
 _ONLINE_TOOL_DEFS = {
     "read_file": (
         "Read a text file inside the project folder.",
@@ -459,6 +520,50 @@ _ONLINE_TOOL_DEFS = {
         {"path": "Folder path relative to the project folder."},
         ["path"],
     ),
+    "list_installed_apps": (
+        "Read-only list of installed Windows programs (name and version) from the registry. "
+        "Use it when the user asks which programs are installed on this computer.",
+        {},
+        [],
+    ),
+    "open_path": (
+        "Open a file, folder, or http(s) web address with the default program, "
+        "or start a program by name (such as notepad), after the user approves it.",
+        {
+            "target": "File or folder path inside the project folder, "
+            "http(s) web address, or program name.",
+        },
+        ["target"],
+    ),
+    "run_command": (
+        "Run a shell command in a folder inside the project folder after the user approves it. "
+        "Use it to run tests, builds, or command line programs.",
+        {
+            "command": "Shell command to run.",
+            "cwd": "Working folder relative to the project folder. Default: project folder.",
+            "timeout": "Time limit in seconds (1 to 120). Default: 30.",
+        },
+        ["command"],
+    ),
+    "winget_install": (
+        "Install a Windows program with winget after the user approves it. "
+        "Use the exact winget package id such as Google.Chrome or 7zip.7zip.",
+        {
+            "package": "Exact winget package id.",
+            "source": "winget source name. Default: winget.",
+            "timeout": "Time limit in seconds (1 to 900). Default: 300.",
+        },
+        ["package"],
+    ),
+    "winget_uninstall": (
+        "Uninstall a Windows program with winget after the user approves it. "
+        "Use the exact winget package id of the installed program.",
+        {
+            "package": "Exact winget package id.",
+            "timeout": "Time limit in seconds (1 to 900). Default: 300.",
+        },
+        ["package"],
+    ),
     "search_web": (
         "Search the web and return a list of results.",
         {"query": "Search words."},
@@ -469,6 +574,15 @@ _ONLINE_TOOL_DEFS = {
         {"url": "Full http or https address."},
         ["url"],
     ),
+    "get_weather": (
+        "Daily weather forecast for a city: sky, high and low temperature, "
+        "rain chance and rain amount. Use it for weather questions.",
+        {
+            "city": "City name, for example Neyshabur or نیشابور.",
+            "days": "Number of days from today (1 to 10). Default: 7.",
+        },
+        ["city"],
+    ),
 }
 
 
@@ -477,10 +591,14 @@ def build_online_tool_specs(use_file=False, use_web=False):
     names = []
     if use_file:
         names.extend(
-            ("read_file", "write_file", "edit_file", "list_dir", "make_dir")
+            (
+                "read_file", "write_file", "edit_file", "list_dir",
+                "make_dir", "list_installed_apps", "open_path", "run_command",
+                "winget_install", "winget_uninstall",
+            )
         )
     if use_web:
-        names.extend(("search_web", "fetch_url"))
+        names.extend(("search_web", "fetch_url", "get_weather"))
     specs = []
     for name in names:
         desc, properties, required = _ONLINE_TOOL_DEFS[name]
@@ -1063,6 +1181,34 @@ def _change_preview(old_text, new_text, max_lines=APPROVAL_MAX_LINES):
 
 def approval_detail(tool, path, call):
     """Text shown in the approval window about what will change."""
+    if tool in WINGET_TOOLS:
+        action = WINGET_TOOLS[tool]
+        package = str(call.get("package") or "").strip()
+        source = str(call.get("source") or "").strip() or "winget"
+        detail = "کار: %s برنامه\nشناسهٔ بسته: %s" % (WINGET_ACTIONS[action], package)
+        if action == "install":
+            detail += "\nمنبع: " + source
+        detail += "\nمهلت زمانی: %d ثانیه" % _winget_timeout(call.get("timeout"))
+        detail += "\nwinget برنامه را روی سیستم %s می‌کند." % (
+            "نصب" if action == "install" else "حذف"
+        )
+        return detail
+    if tool == "open_path":
+        target = _open_target_text(call)
+        detail = "هدف: " + _preview_text(target, 600)
+        if OPEN_URL_RE.match(target):
+            detail += "\nاین نشانی در مرورگر پیش‌فرض باز می‌شود."
+        else:
+            detail += "\nاین مورد با برنامهٔ پیش‌فرض ویندوز باز می‌شود."
+        return detail
+    if tool == "run_command":
+        command = str(call.get("command") or "").strip()
+        raw_cwd = str(call.get("cwd") or "").strip()
+        detail = "دستور:\n" + _preview_text(command, 600)
+        detail += "\nپوشهٔ کاری: " + (raw_cwd or "پوشهٔ پروژه")
+        detail += "\nمهلت زمانی: %d ثانیه" % _command_timeout(call.get("timeout"))
+        detail += "\nاین دستور روی سیستم اجرا می‌شود."
+        return detail
     if tool == "write_file":
         content = call.get("content")
         content = "" if content is None else str(content)
@@ -1206,19 +1352,113 @@ def _strip_html(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _search_web(query, cancel_event=None):
-    """Search Bing (RSS output, no key) and return numbered results."""
-    url = "https://www.bing.com/search?format=rss&q=" + urllib.parse.quote_plus(query)
-    root = ET.fromstring(_http_get(url, cancel_event=cancel_event))
-    lines = []
-    for i, item in enumerate(root.findall(".//item")[:8], 1):
-        title = _strip_html(item.findtext("title") or "")
-        link = (item.findtext("link") or "").strip()
-        desc = _strip_html(item.findtext("description") or "")[:250]
-        lines.append("%d. %s\n   %s\n   %s" % (i, title, link, desc))
-    if not lines:
+DDG_SEARCH_URL = "https://html.duckduckgo.com/html/?q="
+BING_RSS_URL = "https://www.bing.com/search?format=rss&q="
+SEARCH_LIMIT = 8
+SEARCH_DESC_CHARS = 250
+
+
+def _clean_text(text):
+    return " ".join((text or "").split())
+
+
+class _DdgParser(HTMLParser):
+    """Collect [title, link, snippet] from DuckDuckGo HTML results."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self._index = None
+        self._parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "a":
+            return
+        attr = dict(attrs)
+        classes = (attr.get("class") or "").split()
+        if "result__a" in classes:
+            self.results.append(["", _ddg_link(attr.get("href") or ""), ""])
+            self._open(0)
+        elif "result__snippet" in classes and self.results:
+            self._open(2)
+
+    def _open(self, index):
+        self._index = index
+        self._parts = []
+
+    def handle_data(self, data):
+        if self._index is not None:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag != "a" or self._index is None:
+            return
+        self.results[-1][self._index] = _clean_text("".join(self._parts))
+        self._index = None
+
+
+def _ddg_link(href):
+    """Turn a DuckDuckGo redirect link into the real target URL."""
+    href = html_lib.unescape(href).strip()
+    if href.startswith("//"):
+        href = "https:" + href
+    if "duckduckgo.com/l/" in href:
+        target = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get("uddg")
+        if target:
+            return target[0]
+    return href
+
+
+def _search_duckduckgo(query, cancel_event=None):
+    """Search DuckDuckGo HTML output. Works for Persian and English."""
+    parser = _DdgParser()
+    parser.feed(
+        _http_get(DDG_SEARCH_URL + urllib.parse.quote_plus(query), cancel_event=cancel_event)
+    )
+    parser.close()
+    return [tuple(item) for item in parser.results if item[0] and item[1]]
+
+
+def _search_bing_rss(query, cancel_event=None):
+    """Search Bing RSS output (no key). Used when DuckDuckGo has no result."""
+    root = ET.fromstring(
+        _http_get(BING_RSS_URL + urllib.parse.quote_plus(query), cancel_event=cancel_event)
+    )
+    items = []
+    for item in root.findall(".//item"):
+        items.append((
+            _strip_html(item.findtext("title") or ""),
+            (item.findtext("link") or "").strip(),
+            _strip_html(item.findtext("description") or ""),
+        ))
+    return items
+
+
+def _format_search_results(query, items):
+    items = [item for item in items if item[0] or item[2]][:SEARCH_LIMIT]
+    if not items:
         return "نتیجه‌ای برای «%s» پیدا نشد." % query
+    lines = [
+        "%d. %s\n   %s\n   %s" % (i, title, link, desc[:SEARCH_DESC_CHARS])
+        for i, (title, link, desc) in enumerate(items, 1)
+    ]
     return "نتیجه‌های جست‌وجوی «%s»:\n%s" % (query, "\n".join(lines))
+
+
+def _search_web(query, cancel_event=None):
+    """Search DuckDuckGo first and fall back to Bing RSS."""
+    error = None
+    for finder in (_search_duckduckgo, _search_bing_rss):
+        try:
+            items = finder(query, cancel_event)
+        except Exception as exc:
+            error = error or exc
+            continue
+        if items:
+            return _format_search_results(query, items)
+    if error is not None:
+        raise error
+    return _format_search_results(query, [])
 
 
 def _fetch_url(url, cancel_event=None):
@@ -1231,12 +1471,151 @@ def _fetch_url(url, cancel_event=None):
     return text[:MAX_WEB_CHARS] or "(صفحه متنی نداشت)"
 
 
+WEATHER_GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+WEATHER_API_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_DEFAULT_DAYS = 7
+WEATHER_MAX_DAYS = 10
+PERSIAN_MONTHS = (
+    "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
+    "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند",
+)
+PERSIAN_WEEKDAYS = (
+    "شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه",
+)
+WEATHER_CODES = {
+    0: "صاف",
+    1: "عمدتاً صاف",
+    2: "نیمه‌ابری",
+    3: "ابری",
+    45: "مه",
+    48: "مه یخ‌زن",
+    51: "نم‌نم باران سبک",
+    53: "نم‌نم باران متوسط",
+    55: "نم‌نم باران شدید",
+    56: "نم‌نم باران یخ‌زن",
+    57: "نم‌نم باران یخ‌زن شدید",
+    61: "باران سبک",
+    63: "باران متوسط",
+    65: "باران شدید",
+    66: "باران یخ‌زن",
+    67: "باران یخ‌زن شدید",
+    71: "برف سبک",
+    73: "برف متوسط",
+    75: "برف شدید",
+    77: "دانه‌های برف",
+    80: "رگبار سبک",
+    81: "رگبار متوسط",
+    82: "رگبار شدید",
+    85: "رگبار برف سبک",
+    86: "رگبار برف شدید",
+    95: "رعدوبرق",
+    96: "رعدوبرق با تگرگ",
+    99: "رعدوبرق شدید با تگرگ",
+}
+
+
+def _gregorian_to_jalali(gy, gm, gd):
+    """Turn a Gregorian date into a Jalali (year, month, day) tuple."""
+    days_before_month = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    gy2 = gy - 1600
+    day_no = 365 * gy2 + (gy2 + 3) // 4 - (gy2 + 99) // 100 + (gy2 + 399) // 400
+    day_no += days_before_month[gm - 1] + gd - 1
+    if gm > 2 and ((gy % 4 == 0 and gy % 100 != 0) or gy % 400 == 0):
+        day_no += 1
+    day_no -= 79
+    cycle, day_no = divmod(day_no, 12053)
+    jy = 979 + 33 * cycle + 4 * (day_no // 1461)
+    day_no %= 1461
+    if day_no >= 366:
+        jy += (day_no - 1) // 365
+        day_no = (day_no - 1) % 365
+    if day_no < 186:
+        jm, jd = 1 + day_no // 31, 1 + day_no % 31
+    else:
+        jm, jd = 7 + (day_no - 186) // 30, 1 + (day_no - 186) % 30
+    return jy, jm, jd
+
+
+def _weather_day_text(day_text):
+    """Return 'شنبه 5 دی 1405' for an ISO date, or the raw text on a bad date."""
+    try:
+        day = datetime.date.fromisoformat(str(day_text))
+    except ValueError:
+        return str(day_text)
+    jy, jm, jd = _gregorian_to_jalali(day.year, day.month, day.day)
+    weekday = PERSIAN_WEEKDAYS[(day.weekday() + 2) % 7]
+    return "%s %d %s %d" % (weekday, jd, PERSIAN_MONTHS[jm - 1], jy)
+
+
+def _get_weather(city, days=None, cancel_event=None):
+    """Read the daily forecast for a city from Open-Meteo."""
+    city = " ".join(str(city or "").split())
+    if not city:
+        raise ValueError("نام شهر داده نشده است.")
+    try:
+        day_count = int(days)
+    except (TypeError, ValueError):
+        day_count = WEATHER_DEFAULT_DAYS
+    day_count = max(1, min(day_count, WEATHER_MAX_DAYS))
+    geo_url = WEATHER_GEO_URL + "?" + urllib.parse.urlencode(
+        {"name": city, "count": 1, "language": "fa", "format": "json"}
+    )
+    geo = json.loads(_http_get(geo_url, cancel_event=cancel_event))
+    found = geo.get("results") or [] if isinstance(geo, dict) else []
+    if not found:
+        raise ValueError("شهر «%s» پیدا نشد." % city)
+    place = found[0]
+    query = urllib.parse.urlencode({
+        "latitude": place.get("latitude"),
+        "longitude": place.get("longitude"),
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                 "precipitation_probability_max,precipitation_sum",
+        "timezone": "auto",
+        "forecast_days": day_count,
+    })
+    raw = json.loads(_http_get(WEATHER_API_URL + "?" + query, cancel_event=cancel_event))
+    daily = raw.get("daily") or {} if isinstance(raw, dict) else {}
+    dates = daily.get("time") or []
+    if not dates:
+        raise ValueError("پیش‌بینی برای «%s» پیدا نشد." % city)
+    codes = daily.get("weather_code") or []
+    highs = daily.get("temperature_2m_max") or []
+    lows = daily.get("temperature_2m_min") or []
+    probs = daily.get("precipitation_probability_max") or []
+    sums = daily.get("precipitation_sum") or []
+    lines = []
+    for i, day_text in enumerate(dates):
+        high = highs[i] if i < len(highs) else None
+        low = lows[i] if i < len(lows) else None
+        prob = probs[i] if i < len(probs) else None
+        total = sums[i] if i < len(sums) else None
+        lines.append(
+            "- %s: %s | بیشینه %d | کمینه %d | احتمال بارش %d٪ | بارش %.1f میلی‌متر"
+            % (
+                _weather_day_text(day_text),
+                WEATHER_CODES.get(codes[i] if i < len(codes) else None, "نامشخص"),
+                round(high) if high is not None else 0,
+                round(low) if low is not None else 0,
+                round(prob or 0),
+                float(total or 0),
+            )
+        )
+    title = "، ".join(
+        str(x) for x in (place.get("name"), place.get("admin1"), place.get("country")) if x
+    )
+    return (
+        "پیش‌بینی هوای %s برای %d روز (Open-Meteo):\n%s\n"
+        "منبع: Open-Meteo. پیش‌بینی‌ها ممکن است تغییر کنند."
+        % (title, len(lines), "\n".join(lines))
+    )
+
+
 def execute_web_tool(call, cancel_event=None):
     """Run one web tool. Returns (ok, message)."""
     tool = str(call.get("tool") or "").strip()
-    target = str(call.get("url") or call.get("query") or "").strip()
+    target = str(call.get("url") or call.get("query") or call.get("city") or "").strip()
     if not target:
-        return False, "[خطا: نشانی یا عبارت جست‌وجو داده نشده است.]"
+        return False, "[خطا: نشانی، عبارت جست‌وجو یا نام شهر داده نشده است.]"
     if tool == "fetch_url" and "://" in target and not re.match(r"^https?://", target, re.I):
         return False, "[خطا: فقط نشانی http و https مجاز است.]"
     try:
@@ -1244,12 +1623,599 @@ def execute_web_tool(call, cancel_event=None):
             return True, _search_web(target, cancel_event)
         if tool == "fetch_url":
             return True, "محتوای صفحه %s:\n%s" % (target, _fetch_url(target, cancel_event))
+        if tool == "get_weather":
+            return True, _get_weather(call.get("city"), call.get("days"), cancel_event)
         return False, "[خطا: ابزار وب ناشناخته: %s]" % tool
     except Exception as exc:
         return False, "[خطا: %s]" % exc
 
 
+# ---------- installed programs (read-only registry) ----------
+MAX_INSTALLED_APPS_CHARS = 20000
+INSTALLED_APPS_LIMIT = 300
+
+
+def _reg_value(winreg_module, key, name):
+    """Read one registry value. Return None when it does not exist."""
+    try:
+        value, _ = winreg_module.QueryValueEx(key, name)
+    except OSError:
+        return None
+    return value
+
+
+def _read_installed_apps(winreg_module):
+    """Read installed program name/version pairs with read-only registry access."""
+    apps = []
+    subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    hives = (winreg_module.HKEY_LOCAL_MACHINE, winreg_module.HKEY_CURRENT_USER)
+    views = (winreg_module.KEY_WOW64_64KEY, winreg_module.KEY_WOW64_32KEY)
+    for hive in hives:
+        for view in views:
+            access = winreg_module.KEY_READ | view
+            try:
+                root = winreg_module.OpenKey(hive, subkey, 0, access)
+            except OSError:
+                continue
+            try:
+                index = 0
+                while True:
+                    try:
+                        child_name = winreg_module.EnumKey(root, index)
+                    except OSError:
+                        break
+                    index += 1
+                    try:
+                        child = winreg_module.OpenKey(root, child_name, 0, access)
+                    except OSError:
+                        continue
+                    try:
+                        name = _reg_value(winreg_module, child, "DisplayName")
+                        if not name:
+                            continue
+                        if str(_reg_value(winreg_module, child, "SystemComponent") or "") == "1":
+                            continue
+                        if _reg_value(winreg_module, child, "ParentKeyName"):
+                            continue
+                        release = str(_reg_value(winreg_module, child, "ReleaseType") or "").lower()
+                        if "update" in release or "hotfix" in release or "security" in release:
+                            continue
+                        version = _reg_value(winreg_module, child, "DisplayVersion")
+                        apps.append((str(name), str(version or "")))
+                    finally:
+                        try:
+                            winreg_module.CloseKey(child)
+                        except OSError:
+                            pass
+            finally:
+                try:
+                    winreg_module.CloseKey(root)
+                except OSError:
+                    pass
+    return apps
+
+
+def _format_installed_apps(apps, limit=INSTALLED_APPS_LIMIT):
+    """Sort, remove duplicates, and format installed programs for the model."""
+    cleaned = []
+    seen = set()
+    for name, version in apps:
+        name = re.sub(r"\s+", " ", str(name or "")).strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append((name, str(version or "").strip()))
+    if not cleaned:
+        return ""
+    cleaned.sort(key=lambda item: item[0].lower())
+    total = len(cleaned)
+    shown = cleaned[:limit]
+    lines = []
+    for i, (name, version) in enumerate(shown, 1):
+        suffix = " - " + version if version else ""
+        lines.append("%d. %s%s" % (i, name, suffix))
+    text = "برنامه‌های نصب‌شده در ویندوز (%d مورد):\n%s" % (total, "\n".join(lines))
+    if total > len(shown):
+        text += "\n... و %d مورد دیگر" % (total - len(shown))
+    if len(text) > MAX_INSTALLED_APPS_CHARS:
+        text = text[:MAX_INSTALLED_APPS_CHARS] + "\n[فهرست طولانی بود؛ فقط بخش اول آورده شد.]"
+    return text
+
+
+def list_installed_apps(winreg_module=None):
+    """Return (ok, message) with the installed Windows programs. Read-only."""
+    if winreg_module is None:
+        if os.name != "nt":
+            return False, "[خطا: فهرست برنامه‌های نصب‌شده فقط در ویندوز خوانده می‌شود.]"
+        try:
+            import winreg as winreg_module
+        except ImportError:
+            return False, "[خطا: ماژول winreg در دسترس نیست.]"
+    try:
+        apps = _read_installed_apps(winreg_module)
+    except Exception as exc:
+        return False, "[خطا: خواندن فهرست برنامه‌ها ناموفق بود: %s]" % exc
+    text = _format_installed_apps(apps)
+    if not text:
+        return False, "[خطا: برنامه‌ای در رجیستری ویندوز پیدا نشد.]"
+    return True, text
+
+
+# ---------- shell command (approved and logged) ----------
+DEFAULT_COMMAND_TIMEOUT = 30
+MAX_COMMAND_TIMEOUT = 120
+MAX_COMMAND_OUTPUT_CHARS = 20000
+
+
+def _limit_timeout(value, default, maximum):
+    """Parse a time limit in seconds and keep it between 1 and maximum."""
+    if value in (None, ""):
+        return default
+    try:
+        seconds = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(seconds, maximum))
+
+
+def _command_timeout(value):
+    """Return the command time limit in seconds, limited to the allowed range."""
+    return _limit_timeout(value, DEFAULT_COMMAND_TIMEOUT, MAX_COMMAND_TIMEOUT)
+
+
+def _command_cwd(call, base_dir):
+    """Resolve the working folder of a command. Returns (cwd, error)."""
+    raw = str((call or {}).get("cwd") or "").strip()
+    cwd = resolve_tool_path(raw, base_dir) if raw else os.path.abspath(base_dir)
+    err = tool_path_error(cwd, base_dir)
+    if err:
+        return "", err
+    if not os.path.isdir(cwd):
+        return "", "[خطا: پوشهٔ کاری پیدا نشد: %s]" % cwd
+    return cwd, None
+
+
+def _clip_command_output(text, limit=MAX_COMMAND_OUTPUT_CHARS):
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n[خروجی طولانی بود؛ فقط بخش اول آورده شد.]"
+
+
+def _decode_command_output(data):
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
+
+
+def _format_command_body(output, error="", limit=MAX_COMMAND_OUTPUT_CHARS):
+    """Join standard output and error text for the model."""
+    parts = []
+    if (output or "").strip():
+        parts.append("خروجی:\n" + output.rstrip())
+    if (error or "").strip():
+        parts.append("خطای خروجی:\n" + error.rstrip())
+    return _clip_command_output("\n".join(parts) or "(خروجی نداشت)", limit)
+
+
+def _append_log(entry, log_path=None):
+    """Append one record to the JSON lines log file."""
+    path = log_path or COMMAND_LOG_PATH
+    try:
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def _log_result(ok, exit_code, timed_out, cancelled, detail):
+    return {
+        "ok": bool(ok),
+        "exit_code": exit_code,
+        "timed_out": bool(timed_out),
+        "cancelled": bool(cancelled),
+        "detail": str(detail or "")[:1000],
+    }
+
+
+def log_command(call, base_dir, approved, ok, detail="", exit_code=None,
+                timed_out=False, cancelled=False, log_path=None):
+    """Append one command record to the JSON lines log file."""
+    call = call if isinstance(call, dict) else {}
+    raw_cwd = str(call.get("cwd") or "").strip()
+    cwd = resolve_tool_path(raw_cwd, base_dir) if raw_cwd else os.path.abspath(base_dir)
+    entry = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "approved": bool(approved),
+        "command": str(call.get("command") or "").strip(),
+        "cwd": cwd,
+        "timeout": _command_timeout(call.get("timeout")),
+    }
+    entry.update(_log_result(ok, exit_code, timed_out, cancelled, detail))
+    return _append_log(entry, log_path)
+
+
+def _stop_process(proc):
+    """Stop a running command and its child processes."""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def _run_argv(argv, cwd, timeout, cancel_event=None, shell=False):
+    """Run a program or shell command and collect its output."""
+    try:
+        proc = subprocess.Popen(
+            argv, shell=shell, cwd=cwd or None,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+    except Exception as exc:
+        return {"start_error": str(exc)}
+    out_chunks = []
+    err_chunks = []
+
+    def _read_stream(stream, chunks):
+        try:
+            while True:
+                part = stream.read(4096)
+                if not part:
+                    break
+                chunks.append(part)
+        except Exception:
+            pass
+
+    readers = [
+        threading.Thread(target=_read_stream, args=(proc.stdout, out_chunks), daemon=True),
+        threading.Thread(target=_read_stream, args=(proc.stderr, err_chunks), daemon=True),
+    ]
+    for t in readers:
+        t.start()
+
+    timed_out = False
+    cancelled = False
+    deadline = time.time() + timeout
+    try:
+        while proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            if time.time() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.05)
+        if timed_out or cancelled:
+            _stop_process(proc)
+        for t in readers:
+            t.join(timeout=2)
+    except Exception as exc:
+        _stop_process(proc)
+        return {"start_error": str(exc)}
+
+    exit_code = proc.poll()
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            stream.close()
+        except Exception:
+            pass
+    return {
+        "exit_code": exit_code,
+        "output": _decode_command_output(b"".join(out_chunks)),
+        "error": _decode_command_output(b"".join(err_chunks)),
+        "timed_out": timed_out,
+        "cancelled": cancelled,
+    }
+
+
+def run_command(call, base_dir, cancel_event=None, log_path=None):
+    """Run one approved shell command with a timeout and an output limit."""
+    call = call if isinstance(call, dict) else {}
+    command = str(call.get("command") or "").strip()
+    timeout = _command_timeout(call.get("timeout"))
+
+    def fail(msg):
+        log_command(call, base_dir, True, False, detail=msg, log_path=log_path)
+        return False, msg
+
+    if not command:
+        return fail("[خطا: دستور داده نشده است.]")
+    cwd, err = _command_cwd(call, base_dir)
+    if err:
+        return fail(err)
+    result = _run_argv(command, cwd, timeout, cancel_event, shell=True)
+    if result.get("start_error"):
+        return fail("[خطا: اجرای دستور ناموفق بود: %s]" % result["start_error"])
+
+    exit_code = result.get("exit_code")
+    timed_out = bool(result.get("timed_out"))
+    cancelled = bool(result.get("cancelled"))
+    body = _format_command_body(result.get("output"), result.get("error"))
+
+    if cancelled:
+        msg = "[خطا: اجرای دستور متوقف شد.]"
+        ok = False
+    elif timed_out:
+        msg = "[خطا: مهلت زمانی (%d ثانیه) تمام شد و دستور متوقف شد.]" % timeout
+        ok = False
+    elif exit_code == 0:
+        msg = "دستور اجرا شد (کد خروج 0) در %s:\n%s" % (cwd, body)
+        ok = True
+    else:
+        msg = "[خطا: دستور با کد خروج %s تمام شد.] در %s:\n%s" % (exit_code, cwd, body)
+        ok = False
+
+    log_command(
+        call, base_dir, True, ok, detail=msg, exit_code=exit_code,
+        timed_out=timed_out, cancelled=cancelled, log_path=log_path,
+    )
+    return ok, msg
+
+
+# ---------- winget install / uninstall (approved and logged) ----------
+DEFAULT_WINGET_TIMEOUT = 300
+MAX_WINGET_TIMEOUT = 900
+MAX_WINGET_OUTPUT_CHARS = 12000
+WINGET_DONE = {"install": "برنامه با winget نصب شد", "uninstall": "برنامه با winget حذف شد"}
+WINGET_FAIL = {"install": "نصب برنامه", "uninstall": "حذف برنامه"}
+
+
+def _winget_timeout(value):
+    """Return the winget time limit in seconds, limited to the allowed range."""
+    return _limit_timeout(value, DEFAULT_WINGET_TIMEOUT, MAX_WINGET_TIMEOUT)
+
+
+def _winget_package(call):
+    """Check the package id of a winget call. Returns (package, error)."""
+    raw = str((call or {}).get("package") or "").strip()
+    if not raw:
+        return "", "[خطا: نام یا شناسهٔ برنامه داده نشده است.]"
+    if raw.startswith("-"):
+        return "", "[خطا: شناسهٔ برنامه نباید با خط تیره شروع شود.]"
+    if len(raw) > 200:
+        return "", "[خطا: شناسهٔ برنامه خیلی طولانی است.]"
+    if any(ch in raw for ch in "\r\n\t\"'`|&<>;$\\"):
+        return "", "[خطا: شناسهٔ برنامه کاراکتر غیرمجاز دارد.]"
+    return raw, None
+
+
+def _winget_source(call):
+    """Check the winget source name. Returns (source, error)."""
+    raw = str((call or {}).get("source") or "").strip() or "winget"
+    if raw.startswith("-") or not re.match(r"^[A-Za-z0-9_.-]+$", raw):
+        return "", "[خطا: منبع winget معتبر نیست.]"
+    return raw, None
+
+
+def _winget_argv(action, package, source="winget"):
+    """Build the winget command line. Run it without a shell."""
+    argv = [
+        "winget", action, "--id", package, "--exact",
+        "--accept-package-agreements", "--accept-source-agreements",
+        "--disable-interactivity",
+    ]
+    if action == "install":
+        argv.extend(("--source", source))
+    return argv
+
+
+def _find_winget():
+    """Return the winget program path, or an empty string if it is missing."""
+    found = shutil.which("winget")
+    if found:
+        return found
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA") or ""
+        if local:
+            for rel in (r"Microsoft\WindowsApps\winget.exe", r"Microsoft\WindowsApps\winget"):
+                candidate = os.path.join(local, rel)
+                if os.path.isfile(candidate):
+                    return candidate
+    return ""
+
+
+def log_winget_action(action, call, approved, ok, detail="", exit_code=None,
+                      timed_out=False, cancelled=False, log_path=None):
+    """Append one winget record to the JSON lines log file."""
+    call = call if isinstance(call, dict) else {}
+    entry = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "tool": "winget_" + str(action),
+        "action": str(action),
+        "approved": bool(approved),
+        "package": str(call.get("package") or "").strip(),
+        "source": (
+            str(call.get("source") or "").strip() or "winget"
+        ) if action == "install" else "",
+        "timeout": _winget_timeout(call.get("timeout")),
+    }
+    entry.update(_log_result(ok, exit_code, timed_out, cancelled, detail))
+    return _append_log(entry, log_path)
+
+
+def winget_action(action, call, base_dir, cancel_event=None, log_path=None):
+    """Install or uninstall one approved program with winget."""
+    call = call if isinstance(call, dict) else {}
+    if action not in WINGET_ACTIONS:
+        return False, "[خطا: کار winget ناشناخته است.]"
+    package, err = _winget_package(call)
+    if err:
+        log_winget_action(action, call, False, False, detail=err, log_path=log_path)
+        return False, err
+    source, source_err = _winget_source(call)
+    if source_err:
+        log_winget_action(action, call, False, False, detail=source_err, log_path=log_path)
+        return False, source_err
+    timeout = _winget_timeout(call.get("timeout"))
+    exe = _find_winget()
+    if not exe:
+        msg = "[خطا: winget روی این سیستم پیدا نشد. برنامهٔ App Installer مایکروسافت را نصب کن.]"
+        log_winget_action(action, call, True, False, detail=msg, log_path=log_path)
+        return False, msg
+    argv = _winget_argv(action, package, source)
+    argv[0] = exe
+    cwd = os.path.abspath(base_dir) if base_dir else None
+    result = _run_argv(argv, cwd, timeout, cancel_event)
+    if result.get("start_error"):
+        msg = "[خطا: اجرای winget ناموفق بود: %s]" % result["start_error"]
+        log_winget_action(action, call, True, False, detail=msg, log_path=log_path)
+        return False, msg
+
+    exit_code = result.get("exit_code")
+    timed_out = bool(result.get("timed_out"))
+    cancelled = bool(result.get("cancelled"))
+    body = _format_command_body(
+        result.get("output"), result.get("error"), MAX_WINGET_OUTPUT_CHARS
+    )
+
+    if cancelled:
+        msg = "[خطا: اجرای winget متوقف شد.]"
+        ok = False
+    elif timed_out:
+        msg = "[خطا: مهلت زمانی (%d ثانیه) تمام شد و winget متوقف شد.]" % timeout
+        ok = False
+    elif exit_code == 0:
+        msg = "%s (کد خروج 0):\n%s" % (WINGET_DONE[action], body)
+        ok = True
+    else:
+        msg = "[خطا: %s با کد خروج %s ناموفق بود.]\n%s" % (
+            WINGET_FAIL[action], exit_code, body
+        )
+        ok = False
+
+    log_winget_action(
+        action, call, True, ok, detail=msg, exit_code=exit_code,
+        timed_out=timed_out, cancelled=cancelled, log_path=log_path,
+    )
+    return ok, msg
+
+
+# ---------- open file, folder, web address, or program (approved and logged) ----------
+OPEN_URL_RE = re.compile(r"^https?://", re.I)
+MAX_OPEN_TARGET_CHARS = 2000
+_PROGRAM_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def _open_target_text(call):
+    """Return the target of an open_path call as clean text."""
+    text = str((call or {}).get("target") or "").strip()
+    return text.strip("\"'").strip()
+
+
+def open_target_error(target):
+    """Return an error text when an open_path target is not allowed, else None."""
+    if not target:
+        return "[خطا: هدف داده نشده است.]"
+    if len(target) > MAX_OPEN_TARGET_CHARS:
+        return "[خطا: هدف خیلی طولانی است.]"
+    if any(ord(ch) < 32 for ch in target):
+        return "[خطا: هدف کاراکتر غیرمجاز دارد.]"
+    if OPEN_URL_RE.match(target):
+        parsed = urllib.parse.urlparse(target)
+        if not parsed.netloc or any(ch.isspace() for ch in target):
+            return "[خطا: نشانی وب معتبر نیست.]"
+    return None
+
+
+def log_open_action(call, approved, ok, detail="", log_path=None):
+    """Append one open_path record to the JSON lines log file."""
+    entry = {
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "tool": "open_path",
+        "approved": bool(approved),
+        "target": _open_target_text(call),
+        "ok": bool(ok),
+        "detail": str(detail or "")[:1000],
+    }
+    return _append_log(entry, log_path)
+
+
+def _launch_program(exe):
+    """Start a program without waiting for it to finish."""
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    subprocess.Popen([exe], **kwargs)
+
+
+def _system_open(target):
+    """Open a file, folder, or web address with the default program."""
+    if os.name == "nt":
+        os.startfile(target)
+        return
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    subprocess.Popen(
+        [opener, target],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def open_target(call, base_dir, log_path=None):
+    """Open a file, folder, web address, or program. Returns (ok, message)."""
+    target = _open_target_text(call)
+
+    def finish(ok, msg, approved=True):
+        log_open_action(call, approved, ok, msg, log_path)
+        return ok, msg
+
+    def try_open(action, shown):
+        try:
+            action()
+        except Exception as exc:
+            return finish(False, "[خطا: باز کردن ناموفق بود: %s]" % exc)
+        return finish(True, "باز شد: " + shown)
+
+    err = open_target_error(target)
+    if err:
+        return finish(False, err, approved=False)
+
+    if OPEN_URL_RE.match(target):
+        return try_open(lambda: _system_open(target), target)
+
+    path = resolve_tool_path(target, base_dir)
+    if os.path.exists(path):
+        err = tool_path_error(path, base_dir)
+        if err:
+            return finish(False, err)
+        return try_open(lambda: _system_open(path), path)
+
+    if _PROGRAM_NAME_RE.match(target):
+        exe = shutil.which(target)
+        if exe:
+            return try_open(lambda: _launch_program(exe), exe)
+        # A name with a dot is a file name, not a program name such as winword.
+        if "." not in target:
+            return try_open(lambda: _system_open(target), target)
+
+    return finish(False, "[خطا: فایل یا برنامه پیدا نشد: %s]" % target)
+
+
 # ---------- simple / analysis decision ----------
+
 def _normalize(text):
     text = text.replace("ي", "ی").replace("ك", "ک").replace("‌", " ")
     return re.sub(r"\s+", " ", text).strip().lower()
@@ -1601,6 +2567,87 @@ def save_history(history):
     return _write_json(HISTORY_PATH, clean_history(history))
 
 
+# ---------- conversations (separate chats, each with its own folder) ----------
+MAX_CONVERSATIONS = 50
+DEFAULT_CONVERSATION_TITLE = "گفتگوی بدون عنوان"
+
+
+def _clean_conversation_title(title):
+    text = re.sub(r"\s+", " ", str(title or "")).strip()
+    return text[:60] or DEFAULT_CONVERSATION_TITLE
+
+
+def title_from_text(text):
+    """Make a short conversation title from the first user message."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text[:40] or DEFAULT_CONVERSATION_TITLE
+
+
+def title_from_folder(folder):
+    """Make a short conversation title from a project folder name."""
+    path = str(folder or "").rstrip("\\/")
+    name = os.path.basename(path)
+    if not name:
+        return DEFAULT_CONVERSATION_TITLE
+    return _clean_conversation_title("پروژه: " + name)
+
+
+def new_conversation(folder=None, title=None, history=None, conv_id=None):
+    raw_folder = str(folder or "").strip()
+    folder_path = os.path.abspath(raw_folder) if raw_folder else BASE_DIR
+    return {
+        "id": str(conv_id or ("c_%d" % time.time_ns())),
+        "title": _clean_conversation_title(title) if title else title_from_folder(folder_path),
+        "folder": folder_path,
+        "history": clean_history(history or []),
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def clean_conversations(data):
+    """Return a valid conversation store. Migrate old chat history once."""
+    items = data.get("conversations") if isinstance(data, dict) else data
+    out = []
+    seen = set()
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("id") or "").strip()
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        folder = str(item.get("folder") or "").strip()
+        folder = os.path.abspath(folder) if folder else BASE_DIR
+        out.append(
+            {
+                "id": cid,
+                "title": _clean_conversation_title(item.get("title")),
+                "folder": folder,
+                "history": clean_history(item.get("history")),
+                "created": str(item.get("created") or ""),
+            }
+        )
+    if not out:
+        out.append(
+            new_conversation(
+                folder=BASE_DIR, title="گفتگوی اصلی", history=load_history(), conv_id="main"
+            )
+        )
+    active = str(data.get("active_id") or "") if isinstance(data, dict) else ""
+    ids = [conv["id"] for conv in out]
+    if active not in ids:
+        active = ids[0]
+    return {"active_id": active, "conversations": out}
+
+
+def load_conversations(path=None):
+    return clean_conversations(_read_json(path or CONVERSATIONS_PATH, None))
+
+
+def save_conversations(data, path=None):
+    return _write_json(path or CONVERSATIONS_PATH, clean_conversations(data))
+
+
 def history_for_model(history):
     """Return the recent history that fits in the model context."""
     out = []
@@ -1646,7 +2693,9 @@ class EditorApp:
         self.busy = False
         self.cancel_event = threading.Event()
         self.online_config = load_online_config()
-        self.history = load_history()
+        self.conversations = load_conversations()
+        self._conv_ids = []
+        self.history = self._current_conversation()["history"]
 
         root.title("چت + مراحل کار - Ollama")
         root.geometry("1000x650")
@@ -1654,6 +2703,7 @@ class EditorApp:
         self._local_model = ""
 
         self._build_ui()
+        self._refresh_conversation_ui()
         self._load_models()
         self._render_history()
         if self.online_var.get():
@@ -1685,20 +2735,62 @@ class EditorApp:
             "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
             "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
             "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
+            "هر گفتگو پوشهٔ کاری خودش را دارد؛ با «گفتگوی جدید» یک گفتگوی جدا برای پروژهٔ دیگر بسازید. "
             "برای توقف، دکمه «توقف» را بزنید.",
         )
 
-    def on_new_chat(self):
-        if self.busy:
-            return "break"
-        if not messagebox.askyesno(
-            "گفتگوی جدید",
-            "گفتگوی فعلی و حافظهٔ آن پاک شود؟",
-            parent=self.root,
-        ):
-            return "break"
-        self.history = []
-        save_history(self.history)
+    def _current_conversation(self):
+        items = self.conversations.setdefault("conversations", [])
+        active = self.conversations.get("active_id")
+        for conv in items:
+            if conv.get("id") == active:
+                return conv
+        if not items:
+            conv = new_conversation(folder=BASE_DIR)
+            items.append(conv)
+        conv = items[0]
+        self.conversations["active_id"] = conv["id"]
+        return conv
+
+    def work_dir(self):
+        """Working folder of the active conversation."""
+        try:
+            conv = self._current_conversation()
+            folder = str(conv.get("folder") or "").strip()
+        except Exception:
+            folder = ""
+        if folder and os.path.isdir(folder):
+            return folder
+        return BASE_DIR
+
+    def _save_current_conversation(self):
+        conv = self._current_conversation()
+        conv["history"] = clean_history(self.history)
+        folder = str(conv.get("folder") or "").strip()
+        conv["folder"] = os.path.abspath(folder) if folder else BASE_DIR
+        return save_conversations(self.conversations)
+
+    def _refresh_conversation_ui(self):
+        items = self.conversations.get("conversations", [])
+        self._conv_ids = [conv["id"] for conv in items]
+        labels = []
+        for conv in items:
+            folder = str(conv.get("folder") or "")
+            name = os.path.basename(folder.rstrip("\\/")) or folder
+            labels.append(
+                "%s — %s" % (conv.get("title") or DEFAULT_CONVERSATION_TITLE, name)
+            )
+        try:
+            self.conv_combo["values"] = labels
+            active = self.conversations.get("active_id")
+            idx = self._conv_ids.index(active) if active in self._conv_ids else 0
+            if labels:
+                self.conv_combo.current(idx)
+            self.folder_label.configure(text="پوشهٔ کاری: " + self.work_dir())
+        except Exception:
+            pass
+
+    def _show_current_chat(self):
         for widget in self._chat_inner.winfo_children():
             widget.destroy()
         self._chat_wrap_labels = []
@@ -1708,7 +2800,63 @@ class EditorApp:
             scrollregion=self.chat_canvas.bbox("all") or (0, 0, 0, 0)
         )
         self.chat_canvas.yview_moveto(0.0)
-        self._append_welcome()
+        self._render_history()
+
+    def on_new_chat(self):
+        if self.busy:
+            return "break"
+        folder = filedialog.askdirectory(
+            parent=self.root,
+            initialdir=self.work_dir(),
+            title="پوشهٔ کاری گفتگوی جدید",
+        )
+        if not folder:
+            return "break"
+        self._save_current_conversation()
+        conv = new_conversation(folder=folder)
+        items = self.conversations.setdefault("conversations", [])
+        items.append(conv)
+        del items[:-MAX_CONVERSATIONS]
+        self.conversations["active_id"] = conv["id"]
+        self.history = conv["history"]
+        save_conversations(self.conversations)
+        self._show_current_chat()
+        self._refresh_conversation_ui()
+        return "break"
+
+    def on_select_conversation(self, event=None):
+        if self.busy:
+            self._refresh_conversation_ui()
+            return "break"
+        idx = self.conv_combo.current()
+        ids = getattr(self, "_conv_ids", [])
+        if not (0 <= idx < len(ids)):
+            return "break"
+        new_id = ids[idx]
+        if new_id != self.conversations.get("active_id"):
+            self._save_current_conversation()
+            self.conversations["active_id"] = new_id
+            self.history = self._current_conversation()["history"]
+            save_conversations(self.conversations)
+            self._show_current_chat()
+        self._refresh_conversation_ui()
+        return "break"
+
+    def on_change_folder(self):
+        if self.busy:
+            return "break"
+        folder = filedialog.askdirectory(
+            parent=self.root,
+            initialdir=self.work_dir(),
+            title="پوشهٔ کاری این گفتگو",
+        )
+        if not folder:
+            return "break"
+        conv = self._current_conversation()
+        conv["folder"] = os.path.abspath(folder)
+        save_conversations(self.conversations)
+        self._refresh_conversation_ui()
+        self.append_step("پوشهٔ کاری تغییر کرد: " + conv["folder"], "done")
         return "break"
 
     # ----- layout -----
@@ -2008,6 +3156,34 @@ class EditorApp:
             **bar_btn,
         )
         self.new_chat_btn.pack(side="left")
+        self.folder_btn = tk.Button(
+            header,
+            text="تغییر پوشهٔ کاری",
+            command=self.on_change_folder,
+            **bar_btn,
+        )
+        self.folder_btn.pack(side="left", padx=(4, 0))
+        self.conv_var = tk.StringVar()
+        self.conv_combo = ttk.Combobox(
+            header,
+            textvariable=self.conv_var,
+            state="readonly",
+            width=32,
+            font=("Tahoma", 9),
+            justify="right",
+        )
+        self.conv_combo.pack(side="right", padx=(0, 8))
+        self.conv_combo.bind("<<ComboboxSelected>>", self.on_select_conversation)
+        self.folder_label = tk.Label(
+            self.chat_panel,
+            text="",
+            bg="#ffffff",
+            fg="#6b7280",
+            font=("Tahoma", 8),
+            anchor="e",
+            justify="right",
+        )
+        self.folder_label.pack(side="top", fill="x", padx=14, pady=(0, 4))
 
         chat_body = tk.Frame(self.chat_panel, bg="#ffffff")
         chat_body.pack(side="top", fill="both", expand=True)
@@ -2254,6 +3430,7 @@ class EditorApp:
             "مدل": ("دستیار", "#ffffff", "#059669", "#111827", "model"),
             "فایل": ("فایل", "#f8fafc", "#475569", "#475569", "tool"),
             "وب": ("وب", "#f8fafc", "#b45309", "#475569", "tool"),
+            "دستور": ("دستور", "#f8fafc", "#7c3aed", "#475569", "tool"),
         }
         name, bg, head_fg, body_fg, kind = styles.get(role, styles["مدل"])
         outer = tk.Frame(self._chat_inner, bg="#ffffff")
@@ -2864,6 +4041,8 @@ class EditorApp:
         self.skills_btn.configure(state="disabled")
         self.restore_btn.configure(state="disabled")
         self.new_chat_btn.configure(state="disabled")
+        self.folder_btn.configure(state="disabled")
+        self.conv_combo.configure(state="disabled")
         self.file_access_check.configure(state="disabled")
         self.web_access_check.configure(state="disabled")
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
@@ -2883,9 +4062,20 @@ class EditorApp:
         text = (content or "").strip()
         if role not in ("user", "assistant") or not text:
             return
+        first_user = role == "user" and not any(
+            item.get("role") == "user" for item in self.history
+        )
         self.history.append({"role": role, "content": text})
         self.history = self.history[-MAX_HISTORY_STORED:]
-        save_history(self.history)
+        conv = self._current_conversation()
+        if first_user:
+            conv["title"] = title_from_text(text)
+        conv["history"] = clean_history(self.history)
+        save_conversations(self.conversations)
+        try:
+            self.root.after(0, self._refresh_conversation_ui)
+        except Exception:
+            pass
 
     def stop(self):
         if self.busy:
@@ -2894,7 +4084,7 @@ class EditorApp:
             self._set_status("در حال توقف...", "#cc0000")
 
     def on_restore_last_change(self):
-        ok, message = restore_last_change(BASE_DIR)
+        ok, message = restore_last_change(self.work_dir())
         if ok:
             self.append_step(message, "done")
             self.append_chat("سیستم", message)
@@ -2922,11 +4112,25 @@ class EditorApp:
         answer = {"ok": False}
         done = threading.Event()
 
+        if tool == "run_command":
+            title = "تأیید اجرای دستور"
+            text = "اجازه می‌دهی این دستور اجرا شود؟\n\n%s\nپوشهٔ کاری: %s\n%s" % (label, path, detail)
+        elif tool == "open_path":
+            title = "تأیید باز کردن"
+            text = "اجازه می‌دهی این مورد باز شود؟\n\n%s\n%s" % (label, detail)
+        elif tool in WINGET_TOOLS:
+            action = WINGET_TOOLS[tool]
+            title = "تأیید %s برنامه" % WINGET_ACTIONS[action]
+            text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\n%s" % (label, detail)
+        else:
+            title = "تأیید تغییر فایل"
+            text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمسیر: %s\n%s" % (label, path, detail)
+
         def ask():
             try:
                 answer["ok"] = bool(messagebox.askyesno(
-                    "تأیید تغییر فایل",
-                    "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمسیر: %s\n%s" % (label, path, detail),
+                    title,
+                    text,
                     parent=self.root,
                 ))
             except Exception:
@@ -2944,22 +4148,89 @@ class EditorApp:
         return answer["ok"]
 
     def _handle_tool(self, call, cancel):
+        base_dir = self.work_dir()
         tool = str(call.get("tool") or "").strip()
         label = TOOL_LABELS.get(tool) or WEB_LABELS.get(tool) or tool
-        target = str(call.get("path") or call.get("url") or call.get("query") or "").strip()
-        if tool in WEB_LABELS:
+        target = str(
+            call.get("path") or call.get("url") or call.get("query") or call.get("city") or ""
+        ).strip()
+        call_path = ""
+        cwd_err = None
+        if tool == "list_installed_apps":
+            chat_role = "سیستم"
+            target = "رجیستری ویندوز"
+        elif tool == "open_path":
+            chat_role = "سیستم"
+            target = _open_target_text(call) or "(بدون هدف)"
+        elif tool == "run_command":
+            chat_role = "دستور"
+            cwd, cwd_err = _command_cwd(call, base_dir)
+            target = cwd or str(call.get("cwd") or "").strip() or base_dir
+            call_path = cwd
+        elif tool in WINGET_TOOLS:
+            chat_role = "دستور"
+            target = str(call.get("package") or "").strip() or "(بدون شناسه)"
+            call_path = base_dir
+        elif tool in WEB_LABELS:
             chat_role = "وب"
         else:
             chat_role = "فایل"
-            call_path = resolve_tool_path(str(call.get("path") or ""), BASE_DIR)
+            call_path = resolve_tool_path(str(call.get("path") or ""), base_dir)
             target = call_path or target
         self.root.after(
             0, lambda: self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
         )
-        if tool in WEB_LABELS:
+        if tool == "list_installed_apps":
+            ok, result = list_installed_apps()
+        elif tool == "open_path":
+            err = open_target_error(_open_target_text(call))
+            if err:
+                ok, result = False, err
+                log_open_action(call, False, False, err)
+            elif not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: چیزی باز نشد؛ عملیات متوقف شد.]"
+                else:
+                    log_open_action(call, False, False, "کاربر اجازه نداد.")
+                    result = "[خطا: چیزی باز نشد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = open_target(call, base_dir)
+        elif tool == "run_command":
+            if cwd_err:
+                log_command(call, base_dir, False, False, detail=cwd_err)
+                ok, result = False, cwd_err
+            elif not str(call.get("command") or "").strip():
+                ok, result = False, "[خطا: دستور داده نشده است.]"
+            elif not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: دستور اجرا نشد؛ عملیات متوقف شد.]"
+                else:
+                    log_command(call, base_dir, False, False, detail="کاربر اجازه نداد.")
+                    result = "[خطا: دستور اجرا نشد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = run_command(call, base_dir, cancel)
+        elif tool in WINGET_TOOLS:
+            action = WINGET_TOOLS[tool]
+            package, pkg_err = _winget_package(call)
+            source, source_err = _winget_source(call)
+            if pkg_err or source_err:
+                ok, result = False, pkg_err or source_err
+                log_winget_action(action, call, False, False, detail=result)
+            elif not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: برنامه تغییر نکرد؛ عملیات متوقف شد.]"
+                else:
+                    log_winget_action(action, call, False, False, detail="کاربر اجازه نداد.")
+                    result = "[خطا: برنامه تغییر نکرد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = winget_action(action, call, base_dir, cancel)
+        elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
-            err = tool_path_error(call_path, BASE_DIR)
+            err = tool_path_error(call_path, base_dir)
             if err:
                 ok, result = False, err
             elif tool in WRITE_TOOLS and not self._ask_approval(tool, target, call, cancel):
@@ -2969,7 +4240,7 @@ class EditorApp:
                 else:
                     result = "[خطا: فایل تغییر نکرد؛ کاربر اجازه نداد.]"
             else:
-                ok, result = execute_file_tool(call, BASE_DIR)
+                ok, result = execute_file_tool(call, base_dir)
         self.root.after(
             0,
             lambda: self.append_step(
@@ -3005,15 +4276,24 @@ class EditorApp:
         messages = build_messages(sys_text, prompt, history)
         answer = ""
         finished = False
+        used_provider = None
         for round_no in range(max_rounds):
             if cancel.is_set():
                 break
             api_calls = []
+            online_cfg = online
+            if online and used_provider:
+                online_cfg = _prefer_online_provider(online, *used_provider)
             answer = chat_messages(
-                model, messages, cancel, max_tokens=1024, online=online, on_piece=on_piece,
+                model, messages, cancel, max_tokens=1024, online=online_cfg, on_piece=on_piece,
                 tools=native_tools or None,
                 tool_calls_out=api_calls if native_tools else None,
             )
+            if online and LAST_ONLINE_USED.get("model"):
+                used_provider = (
+                    LAST_ONLINE_USED.get("name") or "",
+                    LAST_ONLINE_USED.get("model") or "",
+                )
             if cancel.is_set():
                 break
             if native_tools:
@@ -3213,6 +4493,8 @@ class EditorApp:
         self.skills_btn.configure(state="normal")
         self.restore_btn.configure(state="normal")
         self.new_chat_btn.configure(state="normal")
+        self.folder_btn.configure(state="normal")
+        self.conv_combo.configure(state="readonly")
         self.file_access_check.configure(state="normal")
         self.web_access_check.configure(state="normal")
         self._sync_source_ui()

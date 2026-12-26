@@ -97,7 +97,7 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 ## Native tool calling for online models
 
 - In online mode, the app sends tools in the standard API format (`tools` list with each tool's name and arguments). The model decides which tool to call.
-- Only allowed tools are sent: with **Allow file access** on, five file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`); with **Allow web access** on, two web tools (`search_web`, `fetch_url`).
+- Only allowed tools are sent: with **Allow file access** on, five file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`); with **Allow web access** on, three web tools (`search_web`, `fetch_url`, `get_weather`).
 - The app runs the tool call from the model and sends the result back with the `tool` role. This repeats up to 6 rounds until the model writes a final answer.
 - All local-mode rules also apply here: access only inside the working folder, settings and history files are blocked, an approval prompt appears for writing and editing, and a backup is made before each change.
 - Before applying a change, the approval prompt shows a summary: the first lines of content for a new file, removed (-) and added (+) lines for a replacement, and old and new text for an edit.
