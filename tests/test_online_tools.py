@@ -1556,6 +1556,15 @@ class WebSearchTests(unittest.TestCase):
         '</channel></rss>'
     )
 
+    DDG_CAPTCHA = (
+        '<html><body><div class="anomaly-modal">Unfortunately, bots use DuckDuckGo too.'
+        '</div></body></html>'
+    )
+
+    def setUp(self):
+        editor._SEARCH_COOLDOWN.clear()
+        self.addCleanup(editor._SEARCH_COOLDOWN.clear)
+
     def patch_get(self, pages):
         calls = []
 
@@ -1577,15 +1586,130 @@ class WebSearchTests(unittest.TestCase):
         self.assertIn("https://fa.wikipedia.org/wiki/%D8%AA%D9%87%D8%B1%D8%A7%D9%86", text)
         self.assertIn("پایتخت ایران است.", text)
 
-    def test_falls_back_to_bing_rss_when_duckduckgo_is_empty(self):
-        calls = self.patch_get(lambda url: "" if "duckduckgo" in url else self.BING_RSS)
-        text = editor._search_web("خبر تازه")
+    SEARX_JSON = json.dumps({
+        "results": [
+            {
+                "title": "تهران - ویکی‌پدیا",
+                "url": "https://fa.wikipedia.org/wiki/تهران",
+                "content": "پایتخت ایران است.",
+            },
+            {
+                "title": "صفحه نامربوط",
+                "url": "https://example.com/other",
+                "content": "متن بی‌ربط",
+            },
+        ]
+    }, ensure_ascii=False)
+
+    def test_falls_back_to_searx_when_duckduckgo_is_empty(self):
+        calls = self.patch_get(
+            lambda url: "" if "duckduckgo" in url else self.SEARX_JSON
+        )
+        text = editor._search_web("پایتخت ایران چیست")
         self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[1].startswith("https://searxng.world/search?q="))
+        self.assertIn("&format=json", calls[1])
+        self.assertIn("تهران - ویکی‌پدیا", text)
+        self.assertNotIn("صفحه نامربوط", text)
+
+    def test_search_continues_when_an_engine_raises(self):
+        def pages(url):
+            if "duckduckgo" in url:
+                raise OSError("blocked")
+            return self.SEARX_JSON
+
+        calls = self.patch_get(pages)
+        text = editor._search_web("پایتخت ایران چیست")
+        self.assertEqual(len(calls), 3)
+        self.assertIn("duckduckgo", calls[0])
+        self.assertIn("duckduckgo", calls[1])
+        self.assertIn("searxng", calls[2])
+        self.assertIn("تهران - ویکی‌پدیا", text)
+
+    def test_blocked_duckduckgo_is_skipped_for_a_while(self):
+        def pages(url):
+            if "duckduckgo" in url:
+                return self.DDG_CAPTCHA
+            return self.SEARX_JSON
+
+        calls = self.patch_get(pages)
+        text = editor._search_web("پایتخت ایران چیست")
+        self.assertIn("تهران - ویکی‌پدیا", text)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("duckduckgo", calls[0])
+        self.assertIn("searxng", calls[1])
+        text = editor._search_web("پایتخت ایران چیست")
+        self.assertIn("تهران - ویکی‌پدیا", text)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("searxng", calls[2])
+
+    def test_a_network_error_is_retried_once(self):
+        seen = {"searx": 0}
+
+        def pages(url):
+            if "duckduckgo" in url:
+                return ""
+            if "searxng" in url:
+                seen["searx"] += 1
+                if seen["searx"] == 1:
+                    raise TimeoutError("slow")
+                return self.SEARX_JSON
+            return "<rss><channel></channel></rss>"
+
+        self.patch_get(pages)
+        text = editor._search_web("پایتخت ایران چیست")
+        self.assertIn("تهران - ویکی‌پدیا", text)
+        self.assertEqual(seen["searx"], 2)
+
+    def test_all_engines_failing_raises_the_error(self):
+        def pages(url):
+            raise OSError("no network")
+
+        self.patch_get(pages)
+        with self.assertRaises(OSError):
+            editor._search_web("پایتخت ایران چیست")
+
+    def test_falls_back_to_bing_rss_when_other_engines_fail(self):
+        def pages(url):
+            if "duckduckgo" in url:
+                return ""
+            if "searxng" in url:
+                return '{"results": []}'
+            return self.BING_RSS
+
+        calls = self.patch_get(pages)
+        text = editor._search_web("خبر تازه")
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(calls[2].startswith("https://www.bing.com/search?format=rss&q="))
         self.assertIn("خبر", text)
         self.assertIn("https://example.com/a", text)
 
+    def test_irrelevant_results_are_skipped(self):
+        rss = (
+            '<?xml version="1.0"?><rss><channel><item><title>کلینیک زیبایی</title>'
+            '<link>https://example.com/clinic</link><description>آدرس و تلفن</description>'
+            '</item></channel></rss>'
+        )
+
+        def pages(url):
+            if "duckduckgo" in url:
+                return ""
+            return '{"results": []}' if "searxng" in url else rss
+
+        self.patch_get(pages)
+        text = editor._search_web("Neyshabur weather 10 day forecast")
+        self.assertIn("پیدا نشد", text)
+        self.assertNotIn("کلینیک", text)
+
     def test_no_result_message(self):
-        self.patch_get(lambda url: "" if "duckduckgo" in url else "<rss><channel></channel></rss>")
+        def pages(url):
+            if "duckduckgo" in url:
+                return ""
+            if "searxng" in url:
+                return '{"results": []}'
+            return "<rss><channel></channel></rss>"
+
+        self.patch_get(pages)
         self.assertIn("پیدا نشد", editor._search_web("هیچ"))
 
 

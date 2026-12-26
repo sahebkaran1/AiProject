@@ -1353,9 +1353,26 @@ def _strip_html(text):
 
 
 DDG_SEARCH_URL = "https://html.duckduckgo.com/html/?q="
+SEARX_URL = "https://searxng.world/search?q="
 BING_RSS_URL = "https://www.bing.com/search?format=rss&q="
 SEARCH_LIMIT = 8
 SEARCH_DESC_CHARS = 250
+SEARCH_STOPWORDS = frozenset((
+    "the", "and", "for", "with", "what", "when", "where", "how", "why",
+    "who", "which", "are", "in", "on", "of", "to", "is", "it", "this", "that",
+    "از", "به", "با", "در", "را", "که", "این", "آن", "است", "هست",
+    "چه", "چی", "چیست", "چطور", "چطوره", "چگونه", "برای", "و", "یا",
+    "تا", "بر", "شود", "کند", "کنم", "لطفا", "لطفاً",
+))
+SEARX_TIMEOUT = 15
+SEARCH_ATTEMPTS = 2
+SEARCH_COOLDOWN_SECONDS = 600
+SEARCH_BLOCKED_MARKERS = ("anomaly", "captcha", "bots use duckduckgo")
+_SEARCH_COOLDOWN = {}
+
+
+class _SearchBlocked(Exception):
+    """The search engine refused the request (captcha or rate limit)."""
 
 
 def _clean_text(text):
@@ -1411,16 +1428,61 @@ def _ddg_link(href):
 
 def _search_duckduckgo(query, cancel_event=None):
     """Search DuckDuckGo HTML output. Works for Persian and English."""
+    raw = _http_get(DDG_SEARCH_URL + urllib.parse.quote_plus(query), cancel_event=cancel_event)
     parser = _DdgParser()
-    parser.feed(
-        _http_get(DDG_SEARCH_URL + urllib.parse.quote_plus(query), cancel_event=cancel_event)
-    )
+    parser.feed(raw)
     parser.close()
-    return [tuple(item) for item in parser.results if item[0] and item[1]]
+    items = [tuple(item) for item in parser.results if item[0] and item[1]]
+    low = raw.lower()
+    if not items and any(marker in low for marker in SEARCH_BLOCKED_MARKERS):
+        raise _SearchBlocked("DuckDuckGo پاسخ مسدود داد.")
+    return items
+
+
+def _search_normalize(text):
+    """Normalize text for simple word matching in Persian and English."""
+    text = str(text or "").lower().replace("\u200c", "").replace("ي", "ی").replace("ك", "ک")
+    return re.sub(r"[\u064b-\u065f\u0670]", "", text)
+
+
+def _search_words(query):
+    """Return the meaningful query words (length 3 or more, not a stopword)."""
+    words = re.split(r"[^\w]+", _search_normalize(query))
+    return [
+        w for w in words
+        if len(w) >= 3 and not w.isdigit() and w not in SEARCH_STOPWORDS
+    ]
+
+
+def _relevant_search_items(query, items):
+    """Keep results that share at least one meaningful word with the query."""
+    words = _search_words(query)
+    if not words:
+        return list(items)
+    return [
+        item for item in items
+        if any(word in _search_normalize(" ".join(item)) for word in words)
+    ]
+
+
+def _search_searx(query, cancel_event=None):
+    """Search a public SearXNG instance and read its JSON results."""
+    url = SEARX_URL + urllib.parse.quote_plus(query) + "&format=json"
+    data = json.loads(_http_get(url, timeout=SEARX_TIMEOUT, cancel_event=cancel_event))
+    items = []
+    for result in (data.get("results") if isinstance(data, dict) else None) or []:
+        if not isinstance(result, dict):
+            continue
+        title = _clean_text(str(result.get("title") or ""))
+        link = str(result.get("url") or "").strip()
+        desc = _clean_text(str(result.get("content") or ""))
+        if title and link.startswith("http"):
+            items.append((title, link, desc))
+    return items
 
 
 def _search_bing_rss(query, cancel_event=None):
-    """Search Bing RSS output (no key). Used when DuckDuckGo has no result."""
+    """Search Bing RSS output (no key). Used when the other engines fail."""
     root = ET.fromstring(
         _http_get(BING_RSS_URL + urllib.parse.quote_plus(query), cancel_event=cancel_event)
     )
@@ -1446,17 +1508,36 @@ def _format_search_results(query, items):
 
 
 def _search_web(query, cancel_event=None):
-    """Search DuckDuckGo first and fall back to Bing RSS."""
+    """Search DuckDuckGo, then SearXNG, then Bing RSS until one has results.
+
+    A blocked engine is skipped for SEARCH_COOLDOWN_SECONDS. A network error
+    is tried once more before moving to the next engine.
+    """
     error = None
-    for finder in (_search_duckduckgo, _search_bing_rss):
-        try:
-            items = finder(query, cancel_event)
-        except Exception as exc:
-            error = error or exc
+    responded = False
+    for finder in (_search_duckduckgo, _search_searx, _search_bing_rss):
+        key = finder.__name__
+        if time.time() < _SEARCH_COOLDOWN.get(key, 0):
             continue
-        if items:
-            return _format_search_results(query, items)
-    if error is not None:
+        for attempt in range(1, SEARCH_ATTEMPTS + 1):
+            try:
+                items = finder(query, cancel_event)
+            except _SearchBlocked as exc:
+                error = error or exc
+                _SEARCH_COOLDOWN[key] = time.time() + SEARCH_COOLDOWN_SECONDS
+                break
+            except Exception as exc:
+                error = error or exc
+                if attempt < SEARCH_ATTEMPTS:
+                    continue
+                items = []
+            else:
+                responded = True
+            items = _relevant_search_items(query, items)
+            if items:
+                return _format_search_results(query, items)
+            break
+    if error is not None and not responded:
         raise error
     return _format_search_results(query, [])
 
