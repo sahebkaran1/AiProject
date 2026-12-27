@@ -579,17 +579,73 @@ class FailoverSpeedTests(OnlineTestCase):
         self.assertTrue(answer.startswith("[خطا"))
         self.assertEqual(len(self.server.requests), 1)
 
-    def test_no_key_provider_fails_over_at_once(self):
+    def test_keyed_provider_is_tried_before_free_one(self):
         free = self.server.provider("free")
         free["api_key"] = ""
-        online = {"providers": [free, self.server.provider("keyed")]}
-        self.server.reply_json({"error": {"message": "upstream timeout"}}, status=503)
-        self.server.reply_sse(text_sse(["از سرویس دوم"]))
+        free["model"] = "other-model"
+        keyed = self.server.provider("keyed")
+        online = {"providers": [free, keyed]}
+        self.server.reply_sse(text_sse(["از سرویس کلیددار"]))
         answer = editor.chat_online_fallback(
             online, [{"role": "user", "content": "x"}], self.cancel
         )
-        self.assertEqual(answer, "از سرویس دوم")
-        self.assertEqual(len(self.server.requests), 2)
+        self.assertEqual(answer, "از سرویس کلیددار")
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(
+            [p["name"] for p in editor.enabled_online_providers(online)],
+            ["keyed", "free"],
+        )
+
+    def test_free_copy_of_keyed_service_is_dropped(self):
+        free = self.server.provider("free copy")
+        free["api_key"] = ""
+        keyed = self.server.provider("keyed")
+        online = {"providers": [free, keyed]}
+        self.assertEqual(
+            [p["name"] for p in editor.enabled_online_providers(online)],
+            ["keyed"],
+        )
+
+    def test_total_wait_time_is_limited(self):
+        seen = []
+        original = editor._cancellable_urlopen
+        original_total = editor.ONLINE_TOTAL_TIMEOUT
+
+        def fake_open(req, timeout, cancel_event, context=None):
+            seen.append(timeout)
+            return None
+
+        editor._cancellable_urlopen = fake_open
+        editor.ONLINE_TOTAL_TIMEOUT = 0.5
+        self.addCleanup(lambda: setattr(editor, "_cancellable_urlopen", original))
+        self.addCleanup(lambda: setattr(editor, "ONLINE_TOTAL_TIMEOUT", original_total))
+        online = {"providers": [self.server.provider("a"), self.server.provider("b")]}
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertTrue(answer.startswith("[خطا"))
+        self.assertTrue(seen)
+        self.assertTrue(all(t <= 0.5 for t in seen))
+
+    def test_no_request_when_total_wait_time_is_over(self):
+        seen = []
+        original = editor._cancellable_urlopen
+        original_total = editor.ONLINE_TOTAL_TIMEOUT
+
+        def fake_open(req, timeout, cancel_event, context=None):
+            seen.append(timeout)
+            return None
+
+        editor._cancellable_urlopen = fake_open
+        editor.ONLINE_TOTAL_TIMEOUT = 0
+        self.addCleanup(lambda: setattr(editor, "_cancellable_urlopen", original))
+        self.addCleanup(lambda: setattr(editor, "ONLINE_TOTAL_TIMEOUT", original_total))
+        online = {"providers": [self.server.provider("a"), self.server.provider("b")]}
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertTrue(answer.startswith("[خطا"))
+        self.assertEqual(seen, [])
 
 
 class FakeVar:

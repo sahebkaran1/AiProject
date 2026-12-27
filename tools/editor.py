@@ -37,8 +37,9 @@ CONVERSATIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c
 COMMAND_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "command_log.jsonl")
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
-ONLINE_TIMEOUT = 90
-ONLINE_FREE_TIMEOUT = 20
+ONLINE_TIMEOUT = 45
+ONLINE_FREE_TIMEOUT = 12
+ONLINE_TOTAL_TIMEOUT = 100
 PREFERRED_MODELS = (
     "nanbeige/Nanbeige4.3-3B",
     "qwen2.5:7b",
@@ -440,8 +441,24 @@ def _content_text(value):
     return ""
 
 
+def _has_api_key(provider):
+    return bool(str((provider or {}).get("api_key") or "").strip())
+
+
+def _provider_identity(provider):
+    endpoint = online_endpoint((provider or {}).get("base_url", "")).lower()
+    model = ((provider or {}).get("model") or "").strip()
+    return endpoint, model
+
+
 def enabled_online_providers(online):
-    """Return the providers that are enabled and complete, in file order."""
+    """Return the enabled providers, keyed ones first.
+
+    Providers with an API key are more reliable and go before free ones.
+    The file order is kept inside each group. A free provider that copies
+    a keyed service (same address and model) is dropped. When a provider is
+    pinned for a task, its order is kept.
+    """
     if not isinstance(online, dict):
         return []
     items = online.get("providers")
@@ -452,7 +469,12 @@ def enabled_online_providers(online):
                 continue
             if online_endpoint(p.get("base_url", "")) and (p.get("model") or "").strip():
                 out.append(p)
-        return out
+        if online.get("_pinned"):
+            return out
+        keyed = [p for p in out if _has_api_key(p)]
+        free = [p for p in out if not _has_api_key(p)]
+        keyed_ids = {_provider_identity(p) for p in keyed}
+        return keyed + [p for p in free if _provider_identity(p) not in keyed_ids]
     if online.get("base_url") and (online.get("model") or "").strip():
         return [online]
     return []
@@ -480,8 +502,7 @@ def _is_transient_online_error(text):
 
 def _online_timeout(provider):
     """Short timeout for providers without a key so failover stays fast."""
-    key = str((provider or {}).get("api_key") or "").strip()
-    return ONLINE_TIMEOUT if key else ONLINE_FREE_TIMEOUT
+    return ONLINE_TIMEOUT if _has_api_key(provider) else ONLINE_FREE_TIMEOUT
 
 
 def _prefer_online_provider(online, name, model):
@@ -511,6 +532,7 @@ def _prefer_online_provider(online, name, model):
         return online
     out = dict(online)
     out["providers"] = ordered
+    out["_pinned"] = True
     return out
 
 
@@ -709,6 +731,7 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
     if not providers:
         return "[خطا: هیچ سرویس آنلاین فعالی در فایل تنظیمات نیست.]"
     errors = []
+    deadline = time.monotonic() + ONLINE_TOTAL_TIMEOUT
     for p in providers:
         if cancel_event.is_set():
             return ""
@@ -716,6 +739,10 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
         calls = []
         answer = ""
         for attempt in (1, 2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                answer = "[خطا: زمان انتظار تمام شد.]"
+                break
             calls = []
             sent = {"pieces": 0}
 
@@ -727,6 +754,7 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
             answer = chat_online_messages(
                 p, p.get("model"), messages, cancel_event, max_tokens,
                 on_piece=piece_cb, tools=tools, tool_calls_out=calls,
+                timeout=min(_online_timeout(p), remaining),
             )
             if cancel_event.is_set():
                 return ""
@@ -736,7 +764,7 @@ def chat_online_fallback(online, messages, cancel_event, max_tokens=512, on_piec
             # Providers without a key fail over at once to keep the wait short.
             if (
                 attempt == 1
-                and str(p.get("api_key") or "").strip()
+                and _has_api_key(p)
                 and sent["pieces"] == 0
                 and _is_transient_online_error(answer)
             ):
@@ -764,7 +792,7 @@ def chat_online_once(online, model, prompt, system, cancel_event, max_tokens=512
     return chat_online_messages(online, model, messages, cancel_event, max_tokens)
 
 
-def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, on_piece=None, tools=None, tool_calls_out=None):
+def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, on_piece=None, tools=None, tool_calls_out=None, timeout=None):
     """Send a message list to an OpenAI-compatible API and return the answer."""
     endpoint = online_endpoint((online or {}).get("base_url", ""))
     model = ((online or {}).get("model") or model or "").strip()
@@ -794,8 +822,9 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, 
     parts = []
     resp = None
     try:
+        request_timeout = _online_timeout(online) if timeout is None else timeout
         resp = _cancellable_urlopen(
-            req, _online_timeout(online), cancel_event, context=_ssl_context()
+            req, request_timeout, cancel_event, context=_ssl_context()
         )
         if resp is None:
             return ""

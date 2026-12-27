@@ -112,8 +112,11 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 
 ## Retry on temporary network errors
 
-- The request timeout for services with an API key is 90 seconds, so slow services still have a chance to answer.
-- Services without a key (free) use a shorter timeout (20 seconds) and do not retry temporary errors; the app moves to the next service at once, so the user waits less.
+- Services with an API key are tried first, then the free services. Each group keeps the list order.
+- A free service with the same address and model as a service with a key is skipped.
+- The request timeout for services with an API key is 45 seconds.
+- Services without a key (free) use a shorter timeout (12 seconds) and do not retry temporary errors; the app moves to the next service at once, so the user waits less.
+- All services together have at most 100 seconds for one request. When this time is over, the app stops trying other services.
 - For services with a key, if a temporary error occurs (timeout, dropped connection, or server error 502, 503, 504) and no text has been shown to the user yet, the same service is tried once more.
 - If part of the answer has already been shown, the request is not retried, so the text does not appear twice; the app moves to the next service.
 - Permanent errors such as an invalid key (401) or rate limit (429) are not retried; the app immediately tries the next service in the list.
