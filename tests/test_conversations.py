@@ -26,6 +26,13 @@ def load_editor():
 editor = load_editor()
 
 
+def _restore_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
+
+
 class ConversationStoreTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -210,6 +217,90 @@ class ConversationAppTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         self.assertFalse(os.path.exists(other))
+
+    def make_desktop_app(self):
+        app = self.make_app()
+        app._show_current_chat = lambda: None
+        app._refresh_conversation_ui = lambda: None
+        desktop = os.path.join(self.ws, "Desktop")
+        os.makedirs(desktop, exist_ok=True)
+        old = editor.desktop_dir
+        editor.desktop_dir = lambda: os.path.abspath(desktop)
+        self.addCleanup(lambda: setattr(editor, "desktop_dir", old))
+        return app, desktop
+
+    def test_desktop_button_opens_new_chat_with_desktop_folder(self):
+        app, desktop = self.make_desktop_app()
+        app.on_desktop_chat()
+        self.assertEqual(app.work_dir(), os.path.abspath(desktop))
+        active = app.conversations["active_id"]
+        conv = [c for c in app.conversations["conversations"] if c["id"] == active][0]
+        self.assertEqual(conv["folder"], os.path.abspath(desktop))
+        self.assertIn("Desktop", conv["title"])
+        self.assertEqual(app.history, [])
+        saved = editor.load_conversations(editor.CONVERSATIONS_PATH)
+        self.assertEqual(saved["active_id"], active)
+        active_saved = [c for c in saved["conversations"] if c["id"] == active][0]
+        self.assertEqual(active_saved["folder"], os.path.abspath(desktop))
+        old_conv = [c for c in saved["conversations"] if c["id"] == "b"][0]
+        self.assertEqual(len(old_conv["history"]), 0)
+
+    def test_desktop_button_does_nothing_while_busy(self):
+        app, _ = self.make_desktop_app()
+        app.busy = True
+        count = len(app.conversations["conversations"])
+        app.on_desktop_chat()
+        self.assertEqual(len(app.conversations["conversations"]), count)
+        self.assertEqual(app.conversations["active_id"], "b")
+
+    def test_desktop_button_warns_when_desktop_is_missing(self):
+        app = self.make_app()
+        old = editor.desktop_dir
+        editor.desktop_dir = lambda: ""
+        self.addCleanup(lambda: setattr(editor, "desktop_dir", old))
+        old_warn = editor.messagebox.showwarning
+        warnings = []
+        editor.messagebox.showwarning = lambda *a, **k: warnings.append(a)
+        self.addCleanup(lambda: setattr(editor.messagebox, "showwarning", old_warn))
+        count = len(app.conversations["conversations"])
+        app.on_desktop_chat()
+        self.assertEqual(len(app.conversations["conversations"]), count)
+        self.assertEqual(app.conversations["active_id"], "b")
+        self.assertEqual(len(warnings), 1)
+
+    def test_desktop_dir_returns_a_real_folder(self):
+        path = editor.desktop_dir()
+        if path:
+            self.assertTrue(os.path.isdir(path))
+            self.assertTrue(os.path.isabs(path))
+
+    def test_desktop_dir_prefers_onedrive_desktop(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        desktop = os.path.join(tmp.name, "Desktop")
+        os.makedirs(desktop)
+        old_env = os.environ.get("OneDrive")
+        old_profile = os.environ.get("USERPROFILE")
+        os.environ["OneDrive"] = tmp.name
+        os.environ["USERPROFILE"] = os.path.join(tmp.name, "profile")
+        self.addCleanup(lambda: _restore_env("OneDrive", old_env))
+        self.addCleanup(lambda: _restore_env("USERPROFILE", old_profile))
+        self.assertEqual(editor.desktop_dir(), os.path.abspath(desktop))
+
+    def test_working_folder_prompt_states_the_active_folder(self):
+        app = self.make_app()
+        prompt = app._working_folder_prompt()
+        self.assertIn("پوشهٔ کاری فعلی: " + os.path.abspath(self.folder_b), prompt)
+        self.assertIn("list_dir", prompt)
+        app.conversations["active_id"] = "a"
+        self.assertIn(os.path.abspath(self.folder_a), app._working_folder_prompt())
+
+    def test_working_folder_prompt_uses_desktop_for_desktop_chat(self):
+        app, desktop = self.make_desktop_app()
+        app.on_desktop_chat()
+        self.assertIn(
+            "پوشهٔ کاری فعلی: " + os.path.abspath(desktop), app._working_folder_prompt()
+        )
 
     def test_save_current_conversation_keeps_history_and_folder(self):
         app = self.make_app()
