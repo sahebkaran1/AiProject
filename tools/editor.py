@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox, filedialog, font as tkfont
 from html.parser import HTMLParser
 
 
@@ -64,7 +64,11 @@ FILE_TOOL_SYSTEM = (
     "list_dir (path)، make_dir (path)، list_installed_apps (بدون آرگومان)، "
     "open_path (target)، run_command (command و cwd و timeout)، "
     "winget_install (package و source و timeout)، "
-    "winget_uninstall (package و timeout). هر بار فقط یک ابزار را صدا بزن. "
+    "winget_uninstall (package و timeout)، "
+    "list_skills (query)، write_skill (name و content و enabled)، "
+    "set_skill_enabled (name و enabled). هر بار فقط یک ابزار را صدا بزن. "
+    "برای جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای مهارت استفاده کن؛ "
+    "پوشهٔ skills همیشه با این ابزارها در دسترس است. "
     "دستور run_command و ابزارهای winget فقط بعد از تأیید کاربر اجرا می‌شوند و خروجی آن‌ها محدود است. "
     "در ابزارهای winget، شناسهٔ دقیق بستهٔ winget را بده (مثل Google.Chrome). "
     "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
@@ -101,6 +105,7 @@ TOOL_NAMES = (
     "search_web", "fetch_url", "get_weather", "read_file", "write_file",
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
+    "list_skills", "write_skill", "set_skill_enabled",
 )
 ALT_TOOL_RE = re.compile(
     r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
@@ -110,7 +115,8 @@ ARG_NAME = {
     "read_file": "path", "write_file": "path", "edit_file": "path",
     "list_dir": "path", "make_dir": "path", "list_installed_apps": "",
     "open_path": "target", "run_command": "command", "winget_install": "package",
-    "winget_uninstall": "package",
+    "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
+    "set_skill_enabled": "name",
 }
 
 WEB_TOOL_SYSTEM = (
@@ -151,7 +157,14 @@ TOOL_LABELS = {
     "run_command": "اجرای دستور",
     "winget_install": "نصب برنامه با winget",
     "winget_uninstall": "حذف برنامه با winget",
+    "list_skills": "دیدن یا جست‌وجوی مهارت‌ها",
+    "write_skill": "ساختن یا ویرایش مهارت",
+    "set_skill_enabled": "فعال یا غیرفعال کردن مهارت",
 }
+
+# Skill tools work on the app's own skills folder, not the working folder.
+SKILL_TOOLS = ("list_skills", "write_skill", "set_skill_enabled")
+SKILL_WRITE_TOOLS = ("write_skill", "set_skill_enabled")
 
 # winget tools: tool name -> winget action
 WINGET_TOOLS = {
@@ -610,6 +623,30 @@ _ONLINE_TOOL_DEFS = {
         },
         ["package"],
     ),
+    "list_skills": (
+        "Search or list the assistant's own skills: name, enabled state and text. "
+        "Use query to filter skills by words that appear in the name or text.",
+        {"query": "Optional search words."},
+        [],
+    ),
+    "write_skill": (
+        "Create or update one of the assistant's own skills after the user approves it. "
+        "The skill name is the file name; the content is the instruction text.",
+        {
+            "name": "Short skill name without a path, for example short-answer.",
+            "content": "Full skill instruction text.",
+            "enabled": "Optional true or false. Default: enable a new skill, keep the current state for an existing skill.",
+        },
+        ["name", "content"],
+    ),
+    "set_skill_enabled": (
+        "Enable or disable an existing skill after the user approves it.",
+        {
+            "name": "Existing skill name.",
+            "enabled": "true to enable the skill, false to disable it.",
+        },
+        ["name", "enabled"],
+    ),
     "search_web": (
         "Search the web and return a list of results.",
         {"query": "Search words."},
@@ -641,6 +678,7 @@ def build_online_tool_specs(use_file=False, use_web=False):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
+                "list_skills", "write_skill", "set_skill_enabled",
             )
         )
     if use_web:
@@ -1287,6 +1325,32 @@ def approval_detail(tool, path, call):
             if content.strip():
                 detail += "\nپیش‌نمایش محتوا:\n" + _preview_text(content)
         return detail
+    if tool == "write_skill":
+        name = valid_skill_name(call.get("name")) or ""
+        content = "" if call.get("content") is None else str(call.get("content"))
+        detail = "حجم محتوا: %d کاراکتر" % len(content)
+        path = os.path.join(SKILLS_DIR, name + ".md") if name else ""
+        if path and os.path.isfile(path):
+            detail += "\nاین مهارت وجود دارد و متن آن جایگزین می‌شود."
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    old = f.read()
+            except OSError:
+                old = ""
+            preview = _change_preview(old, content)
+            detail += ("\nتغییرها (- قدیم، + جدید):\n" + preview) if preview else (
+                "\nپیش‌نمایش متن جدید:\n" + _preview_text(content)
+            )
+        else:
+            detail += "\nمهارت جدید ساخته می‌شود.\nپیش‌نمایش محتوا:\n" + _preview_text(content)
+        flag = _skill_enabled_flag(call.get("enabled")) if "enabled" in call else None
+        if flag is not None:
+            detail += "\nوضعیت: " + ("فعال" if flag else "غیرفعال")
+        return detail
+    if tool == "set_skill_enabled":
+        flag = _skill_enabled_flag(call.get("enabled"))
+        state = "روشن" if flag else ("خاموش" if flag is False else "نامعتبر")
+        return "وضعیت مهارت: %s" % state
     old = str(call.get("old") or "")
     new = str(call.get("new") or "")
     detail = "تغییر متن: %d کاراکتر به %d کاراکتر" % (len(old), len(new))
@@ -2742,6 +2806,107 @@ def active_skills_text():
     return "\n\n".join(parts)
 
 
+def valid_skill_name(name):
+    """Return a safe skill name, or None when the name is not allowed."""
+    raw = str(name or "").strip()
+    base, ext = os.path.splitext(raw)
+    if ext.lower() in (".md", ".txt"):
+        raw = base.strip()
+    if not raw or len(raw) > 80 or raw.startswith(".") or raw.endswith((".", " ")):
+        return None
+    if any(ch in raw for ch in '/\\<>:"|?*') or any(ord(ch) < 32 for ch in raw):
+        return None
+    return raw
+
+
+def _skill_enabled_flag(value):
+    """Read an enabled argument from a tool call. Returns True, False or None."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    text = str(value or "").strip().lower()
+    if text in ("true", "1", "yes", "on", "فعال", "بله"):
+        return True
+    if text in ("false", "0", "no", "off", "غیرفعال", "خیر", "نه"):
+        return False
+    return None
+
+
+def execute_skill_tool(call):
+    """Run one skill tool. Returns (ok, message)."""
+    tool = str(call.get("tool") or "").strip()
+    if tool == "list_skills":
+        query = str(call.get("query") or "").strip().casefold()
+        skills = read_skills()
+        enabled = load_enabled_skills()
+        rows = []
+        for name, text in skills.items():
+            if query and query not in name.casefold() and query not in text.casefold():
+                continue
+            body = text if len(text) <= 1500 else text[:1500] + "\n..."
+            state = "فعال" if name in enabled else "غیرفعال"
+            rows.append("%s [%s]\n%s" % (name, state, body))
+        if not rows:
+            return True, ("مهارتی با این جست‌وجو پیدا نشد." if query else "هیچ مهارتی ثبت نشده است.")
+        return True, "مهارت‌ها:\n\n" + "\n\n".join(rows)
+
+    if tool == "write_skill":
+        name = valid_skill_name(call.get("name"))
+        if not name:
+            return False, "[خطا: نام مهارت نامعتبر است؛ نام کوتاه بدون مسیر بده.]"
+        if "content" not in call:
+            return False, "[خطا: متن مهارت (content) داده نشده است.]"
+        content = "" if call.get("content") is None else str(call.get("content"))
+        if not content.strip():
+            return False, "[خطا: متن مهارت خالی است.]"
+        if len(content) > MAX_WRITE_CHARS:
+            return False, "[خطا: محتوا بیش از حد طولانی است.]"
+        try:
+            os.makedirs(SKILLS_DIR, exist_ok=True)
+            path = os.path.join(SKILLS_DIR, name + ".md")
+            existed = os.path.isfile(path)
+            with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+            os.replace(path + ".tmp", path)
+        except OSError as exc:
+            return False, "[خطا: ذخیرهٔ مهارت ناموفق بود: %s]" % exc
+        enabled = load_enabled_skills()
+        flag = _skill_enabled_flag(call.get("enabled")) if "enabled" in call else None
+        if flag is None:
+            flag = (name in enabled) if existed else True
+        if flag:
+            enabled.add(name)
+        else:
+            enabled.discard(name)
+        save_enabled_skills(enabled)
+        return True, "%s: %s (%s)" % (
+            "مهارت ویرایش شد" if existed else "مهارت ساخته شد",
+            name,
+            "فعال" if flag else "غیرفعال",
+        )
+
+    if tool == "set_skill_enabled":
+        name = valid_skill_name(call.get("name"))
+        if not name:
+            return False, "[خطا: نام مهارت نامعتبر است.]"
+        flag = _skill_enabled_flag(call.get("enabled"))
+        if flag is None:
+            return False, "[خطا: مقدار enabled باید true یا false باشد.]"
+        if name not in read_skills():
+            return False, "[خطا: مهارت پیدا نشد: %s]" % name
+        enabled = load_enabled_skills()
+        if flag:
+            enabled.add(name)
+        else:
+            enabled.discard(name)
+        if not save_enabled_skills(enabled):
+            return False, "[خطا: ذخیرهٔ وضعیت مهارت ناموفق بود.]"
+        return True, "مهارت %s %s شد." % (name, "فعال" if flag else "غیرفعال")
+
+    return False, "[خطا: ابزار ناشناخته: %s]" % tool
+
+
 # ---------- chat memory ----------
 MAX_HISTORY_STORED = 200
 MAX_HISTORY_SEND = 10
@@ -2945,7 +3110,7 @@ class EditorApp:
             "سلام! من دستیار شما هستم. سوال‌های ساده را مستقیم جواب می‌دهم؛ "
             "فقط وقتی سوال نیاز به تحلیل داشته باشد آن را به مراحل کوچک تقسیم می‌کنم. "
             "پیام‌های قبلی ذخیره می‌شوند تا در گفتگوهای بعدی به خاطر بمانند. "
-            "برای استفاده از هوش مصنوعی آنلاین، «تنظیمات API» را بزنید. "
+            "برای استفاده از هوش مصنوعی آنلاین، از «منو» گزینهٔ «تنظیمات AI آنلاین» را بزنید. "
             "هر گفتگو پوشهٔ کاری خودش را دارد؛ با «گفتگوی جدید» یک گفتگوی جدا برای پروژهٔ دیگر بسازید. "
             "برای توقف، دکمه «توقف» را بزنید.",
         )
@@ -3092,8 +3257,8 @@ class EditorApp:
 
     # ----- layout -----
     def _build_ui(self):
-        # top bar: active model label + options + status
-        top = tk.Frame(self.root, bg="#ffffff", height=46)
+        # top bar: active model label + one menu + status
+        top = tk.Frame(self.root, bg="#ffffff", height=44)
         top.pack(side="top", fill="x")
         top.pack_propagate(False)
 
@@ -3119,74 +3284,17 @@ class EditorApp:
             pady=4,
             cursor="hand2",
         )
-        bar_check = dict(
-            bg="#ffffff",
-            activebackground="#ffffff",
-            fg="#374151",
-            selectcolor="#ffffff",
-            font=("Tahoma", 9),
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-        )
 
+        self._web_data_seen = False
+        self._task_provider = None
         online_ready = bool(
             self.online_config.get("use_online")
             and self._online_config_complete()
         )
         self.online_var = tk.BooleanVar(value=online_ready)
-        self.online_btn = tk.Button(
-            top,
-            text="تنظیمات API",
-            command=self.open_online_settings,
-            **bar_btn,
-        )
-        self.online_btn.pack(side="right", padx=(4, 2), pady=8)
-        self.online_check = tk.Checkbutton(
-            top,
-            text="استفاده از AI آنلاین",
-            variable=self.online_var,
-            command=self._on_toggle_online,
-            **bar_check,
-        )
-        self.online_check.pack(side="right", padx=(2, 4), pady=8)
-        self.skills_btn = tk.Button(
-            top,
-            text="مهارت‌ها",
-            command=self.open_skills_dialog,
-            **bar_btn,
-        )
-        self.skills_btn.pack(side="right", padx=(4, 2), pady=8)
-
-        self.restore_btn = tk.Button(
-            top,
-            text="بازگرداندن آخرین تغییر",
-            command=self.on_restore_last_change,
-            **bar_btn,
-        )
-        self.restore_btn.pack(side="right", padx=(4, 2), pady=8)
-
-        self._web_data_seen = False
-        self._task_provider = None
         self.file_access_var = tk.BooleanVar(value=False)
-        self.file_access_check = tk.Checkbutton(
-            top,
-            text="اجازه دسترسی به فایل‌ها",
-            variable=self.file_access_var,
-            command=self._on_toggle_file_access,
-            **bar_check,
-        )
-        self.file_access_check.pack(side="right", padx=(2, 4), pady=8)
-
         self.web_access_var = tk.BooleanVar(value=False)
-        self.web_access_check = tk.Checkbutton(
-            top,
-            text="اجازه دسترسی به وب",
-            variable=self.web_access_var,
-            command=self._on_toggle_web_access,
-            **bar_check,
-        )
-        self.web_access_check.pack(side="right", padx=(2, 4), pady=8)
+        self.steps_var = tk.BooleanVar(value=False)
 
         self.status_label = tk.Label(
             top,
@@ -3195,7 +3303,45 @@ class EditorApp:
             bg="#ffffff",
             font=("Tahoma", 9, "bold"),
         )
-        self.status_label.pack(side="left", padx=14)
+        self.status_label.pack(side="left", padx=(12, 4))
+
+        self.menu_btn = tk.Button(
+            top,
+            text="منو",
+            command=self._show_main_menu,
+            **bar_btn,
+        )
+        self.menu_btn.pack(side="left", padx=(4, 2), pady=8)
+
+        self.main_menu = tk.Menu(self.root, tearoff=0)
+        self.main_menu.add_checkbutton(
+            label="استفاده از AI آنلاین",
+            variable=self.online_var,
+            command=self._on_toggle_online,
+        )
+        self.main_menu.add_checkbutton(
+            label="اجازه دسترسی به فایل‌ها",
+            variable=self.file_access_var,
+            command=self._on_toggle_file_access,
+        )
+        self.main_menu.add_checkbutton(
+            label="اجازه دسترسی به وب",
+            variable=self.web_access_var,
+            command=self._on_toggle_web_access,
+        )
+        self.main_menu.add_checkbutton(
+            label="نمایش مراحل کار",
+            variable=self.steps_var,
+            command=self._toggle_steps,
+        )
+        self.main_menu.add_separator()
+        self.main_menu.add_command(
+            label="تنظیمات AI آنلاین", command=self.open_online_settings
+        )
+        self.main_menu.add_command(label="مهارت‌ها", command=self.open_skills_dialog)
+        self.main_menu.add_command(
+            label="بازگرداندن آخرین تغییر", command=self.on_restore_last_change
+        )
         tk.Frame(self.root, bg="#e5e7eb", height=1).pack(side="top", fill="x")
 
         # bottom input area
@@ -3308,12 +3454,8 @@ class EditorApp:
         self.input_text.bind("<Control-a>", self._select_all_input)
         self.input_menu = tk.Menu(self.input_text, tearoff=0)
         self.input_menu.add_command(label="چسباندن", command=self._on_paste)
-        self.input_menu.add_command(
-            label="کپی", command=lambda: self.input_text.event_generate("<<Copy>>")
-        )
-        self.input_menu.add_command(
-            label="برش", command=lambda: self.input_text.event_generate("<<Cut>>")
-        )
+        self.input_menu.add_command(label="کپی", command=self._copy_input)
+        self.input_menu.add_command(label="برش", command=lambda: self._copy_input(True))
         self.input_menu.add_command(label="انتخاب همه", command=self._select_all_input)
         self.input_text.bind("<Button-3>", self._show_input_menu)
 
@@ -3374,14 +3516,6 @@ class EditorApp:
         self.chat_panel = tk.Frame(self.paned, bg="#ffffff")
         header = tk.Frame(self.chat_panel, bg="#ffffff")
         header.pack(side="top", fill="x", padx=14, pady=(6, 4))
-        tk.Label(
-            header,
-            text="گفتگو",
-            bg="#ffffff",
-            fg="#111827",
-            font=("Tahoma", 10, "bold"),
-            anchor="e",
-        ).pack(side="right")
         self.new_chat_btn = tk.Button(
             header,
             text="گفتگوی جدید",
@@ -3389,20 +3523,20 @@ class EditorApp:
             **bar_btn,
         )
         self.new_chat_btn.pack(side="left")
-        self.desktop_chat_btn = tk.Button(
+        self.more_btn = tk.Button(
             header,
-            text="گفتگوی دسکتاپ",
-            command=self.on_desktop_chat,
+            text="بیشتر",
+            command=self._show_chat_more_menu,
             **bar_btn,
         )
-        self.desktop_chat_btn.pack(side="left", padx=(4, 0))
-        self.folder_btn = tk.Button(
-            header,
-            text="تغییر پوشهٔ کاری",
-            command=self.on_change_folder,
-            **bar_btn,
+        self.more_btn.pack(side="left", padx=(4, 0))
+        self.chat_more_menu = tk.Menu(self.root, tearoff=0)
+        self.chat_more_menu.add_command(
+            label="گفتگوی دسکتاپ", command=self.on_desktop_chat
         )
-        self.folder_btn.pack(side="left", padx=(4, 0))
+        self.chat_more_menu.add_command(
+            label="تغییر پوشهٔ کاری", command=self.on_change_folder
+        )
         self.conv_var = tk.StringVar()
         self.conv_combo = ttk.Combobox(
             header,
@@ -3444,13 +3578,17 @@ class EditorApp:
         self._chat_inner.bind("<Configure>", self._on_chat_inner_configure)
         self.chat_canvas.bind("<Configure>", self._on_chat_canvas_configure)
         self._chat_wrap_labels = []
+        self._chat_fonts = {}
         self._chat_width = 600
+        self._menu_body = None
+        self.chat_menu = tk.Menu(self.root, tearoff=0)
+        self.chat_menu.add_command(
+            label="کپی", command=lambda: self._copy_chat_text(self._menu_body)
+        )
         self._bind_chat_wheel(self.chat_canvas)
         self._bind_chat_wheel(self._chat_inner)
 
-        self.paned.add(self.steps_panel, minsize=130, width=180)
         self.paned.add(self.chat_panel, minsize=300)
-        self.root.after(150, self._set_initial_sash)
 
     def _set_initial_sash(self):
         try:
@@ -3489,11 +3627,48 @@ class EditorApp:
         self.input_text.mark_set("insert", "end-1c")
         return "break"
 
-    def _show_input_menu(self, event):
+    def _popup_at(self, menu, x, y):
         try:
-            self.input_menu.tk_popup(event.x_root, event.y_root)
+            menu.tk_popup(x, y)
         finally:
-            self.input_menu.grab_release()
+            menu.grab_release()
+
+    def _show_main_menu(self):
+        self._popup_at(
+            self.main_menu,
+            self.menu_btn.winfo_rootx(),
+            self.menu_btn.winfo_rooty() + self.menu_btn.winfo_height(),
+        )
+
+    def _show_chat_more_menu(self):
+        self._popup_at(
+            self.chat_more_menu,
+            self.more_btn.winfo_rootx(),
+            self.more_btn.winfo_rooty() + self.more_btn.winfo_height(),
+        )
+
+    def _toggle_steps(self):
+        if self.steps_var.get():
+            self.paned.add(self.steps_panel, minsize=130, width=200, before=self.chat_panel)
+            self.root.after(100, self._set_initial_sash)
+        else:
+            self.paned.forget(self.steps_panel)
+
+    def _show_input_menu(self, event):
+        state = "normal" if self.input_text.tag_ranges("sel") else "disabled"
+        for index in (1, 2):  # copy, cut
+            self.input_menu.entryconfigure(index, state=state)
+        self._popup_at(self.input_menu, event.x_root, event.y_root)
+        return "break"
+
+    def _copy_input(self, cut=False):
+        try:
+            text = self.input_text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return "break"
+        if cut:
+            self.input_text.delete("sel.first", "sel.last")
+        self._set_clipboard(text)
         return "break"
 
     def _on_paste(self, event=None):
@@ -3632,35 +3807,68 @@ class EditorApp:
         self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
 
     def _set_chat_wrap(self):
-        width = self._chat_width
-        for label, kind in self._chat_wrap_labels:
-            if kind == "user":
-                wrap = max(140, int(width * 0.68))
-            elif kind == "tool":
-                wrap = max(160, int(width * 0.82))
-            else:
-                wrap = max(160, width - 40)
+        for handle in list(self._chat_wrap_labels):
             try:
-                label.configure(wraplength=wrap)
+                self._fit_chat_bubble(handle)
             except tk.TclError:
                 pass
 
-    def _chat_menu(self, text):
-        menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(
-            label="کپی پیام",
-            command=lambda: (
-                self.root.clipboard_clear(),
-                self.root.clipboard_append(text),
-            ),
-        )
-        return menu
+    def _chat_font(self, kind):
+        key = kind if kind in ("user", "model") else "tool"
+        font = self._chat_fonts.get(key)
+        if font is None:
+            size = 9 if key == "tool" else 11
+            font = tkfont.Font(root=self.root, family="Tahoma", size=size)
+            self._chat_fonts[key] = font
+        return font
 
-    def _show_chat_menu(self, menu, event):
+    def _fit_chat_bubble(self, handle):
+        """Size a chat bubble so its read-only Text shows all wrapped lines."""
+        body = handle["body"]
+        kind = handle["kind"]
+        width = max(200, int(getattr(self, "_chat_width", 600) or 600))
+        if kind == "user":
+            font = self._chat_font(kind)
+            text = handle.get("text") or ""
+            max_bubble = max(140, int(width * 0.68))
+            natural = max([font.measure(line) for line in text.split("\n")] or [0])
+            bubble = min(max_bubble, max(80, natural + 6))
+            zero = max(1, font.measure("0"))
+            body.configure(width=max(8, bubble // zero))
+        else:
+            body.configure(width=1)
+        # Ask Tk how many wrapped lines the text needs at the real width.
         try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
+            body.update_idletasks()
+            count = body.count("1.0", "end-1c", "displaylines") or (0,)
+            lines = int(count[0] if isinstance(count, (tuple, list)) else count) + 1
+        except tk.TclError:
+            lines = 1
+        body.configure(height=max(1, lines))
+
+    def _set_clipboard(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+        except tk.TclError:
+            pass
+
+    def _copy_chat_text(self, body):
+        try:
+            text = body.get("sel.first", "sel.last")
+        except tk.TclError:
+            text = body.get("1.0", "end-1c")
+        self._set_clipboard(text)
+        return "break"
+
+    def _select_all_chat(self, body):
+        body.tag_add("sel", "1.0", "end-1c")
+        body.mark_set("insert", "1.0")
+        return "break"
+
+    def _show_chat_menu(self, body, event):
+        self._menu_body = body
+        self._popup_at(self.chat_menu, event.x_root, event.y_root)
         return "break"
 
     def append_chat(self, role, text):
@@ -3693,45 +3901,62 @@ class EditorApp:
             anchor="e",
         )
         head.pack(fill="x")
-        body = tk.Label(
+        body = tk.Text(
             card,
-            text=text,
+            height=1,
+            width=1,
             bg=bg,
             fg=body_fg,
-            font=("Tahoma", 11 if kind != "tool" else 9),
-            justify="right",
-            anchor="e",
+            font=("Tahoma", 9 if kind == "tool" else 11),
+            wrap="word",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor="xterm",
+            takefocus=1,
+            selectbackground="#bfdbfe",
+            selectforeground="#111827",
         )
+        body.tag_configure("rtl", justify="right")
+        body.insert("1.0", text)
+        body.tag_add("rtl", "1.0", "end")
+        body.configure(state="disabled")
         body.pack(fill="x", pady=(2, 0))
-        self._chat_wrap_labels.append((body, kind))
-        handle = {
-            "body": body,
-            "text": text,
-            "widgets": (outer, card, head, body),
-            "menu": self._chat_menu(text),
-        }
-        for widget in handle["widgets"]:
+        body.bind("<Control-c>", lambda e, b=body: self._copy_chat_text(b))
+        body.bind(
+            "<Control-a>",
+            lambda e, b=body: self._select_all_chat(b),
+        )
+        handle = {"body": body, "kind": kind, "text": text}
+        self._chat_wrap_labels.append(handle)
+        for widget in (outer, card, head, body):
             self._bind_chat_wheel(widget)
-            widget.bind(
-                "<Button-3>", lambda e, h=handle: self._show_chat_menu(h["menu"], e)
-            )
-        self._set_chat_wrap()
+            widget.bind("<Button-3>", lambda e, b=body: self._show_chat_menu(b, e))
+        self._fit_chat_bubble(handle)
+        self._scroll_chat_to_end()
+        return handle
+
+    def _scroll_chat_to_end(self):
         self.chat_canvas.update_idletasks()
         self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
         self.chat_canvas.yview_moveto(1.0)
-        return handle
 
     def update_stream_chat(self, handle, text):
         """Replace the text of a streaming chat bubble."""
         handle["text"] = text
-        handle["body"].configure(text=text)
-        self.chat_canvas.update_idletasks()
-        self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all"))
-        self.chat_canvas.yview_moveto(1.0)
+        body = handle["body"]
+        body.configure(state="normal")
+        body.delete("1.0", "end")
+        body.insert("1.0", text)
+        body.tag_add("rtl", "1.0", "end")
+        body.configure(state="disabled")
+        self._fit_chat_bubble(handle)
+        self._scroll_chat_to_end()
 
     def finish_stream_chat(self, handle, text):
-        """Set the final text of a streaming chat bubble and refresh its menu."""
-        handle["menu"] = self._chat_menu(text)
+        """Set the final text of a streaming chat bubble."""
         self.update_stream_chat(handle, text)
 
     def _stream_writer(self, role="مدل"):
@@ -4242,7 +4467,7 @@ class EditorApp:
             if not self._online_config_complete():
                 messagebox.showwarning(
                     "هشدار",
-                    "ابتدا در «تنظیمات API» دست‌کم یک سرویس فعال با آدرس و نام مدل وارد کنید.",
+                    "ابتدا از «منو» بخش «تنظیمات AI آنلاین» دست‌کم یک سرویس فعال با آدرس و نام مدل وارد کنید.",
                     parent=self.root,
                 )
                 return
@@ -4259,7 +4484,7 @@ class EditorApp:
             if not model:
                 messagebox.showwarning(
                     "هشدار",
-                    "هیچ مدلی در دسترس نیست. Ollama را روشن کنید یا AI آنلاین را در «تنظیمات API» فعال کنید.",
+                    "هیچ مدلی در دسترس نیست. Ollama را روشن کنید یا از «منو» گزینهٔ «استفاده از AI آنلاین» را فعال کنید.",
                     parent=self.root,
                 )
                 return
@@ -4276,16 +4501,10 @@ class EditorApp:
         self.btn_send.configure(state="disabled")
         self.btn_stop.configure(state="normal")
         self.model_combo.configure(state="disabled")
-        self.online_check.configure(state="disabled")
-        self.online_btn.configure(state="disabled")
-        self.skills_btn.configure(state="disabled")
-        self.restore_btn.configure(state="disabled")
+        self.menu_btn.configure(state="disabled")
+        self.more_btn.configure(state="disabled")
         self.new_chat_btn.configure(state="disabled")
-        self.desktop_chat_btn.configure(state="disabled")
-        self.folder_btn.configure(state="disabled")
         self.conv_combo.configure(state="disabled")
-        self.file_access_check.configure(state="disabled")
-        self.web_access_check.configure(state="disabled")
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
         self.root.configure(cursor="watch")
 
@@ -4365,6 +4584,9 @@ class EditorApp:
             action = WINGET_TOOLS[tool]
             title = "تأیید %s برنامه" % WINGET_ACTIONS[action]
             text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\n%s" % (label, detail)
+        elif tool in SKILL_TOOLS:
+            title = "تأیید تغییر مهارت"
+            text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمهارت: %s\n%s" % (label, path, detail)
         else:
             title = "تأیید تغییر فایل"
             text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمسیر: %s\n%s" % (label, path, detail)
@@ -4420,6 +4642,9 @@ class EditorApp:
             chat_role = "دستور"
             target = str(call.get("package") or "").strip() or "(بدون شناسه)"
             call_path = base_dir
+        elif tool in SKILL_TOOLS:
+            chat_role = "مهارت"
+            target = str(call.get("name") or call.get("query") or "").strip() or "همهٔ مهارت‌ها"
         elif tool in WEB_LABELS:
             chat_role = "وب"
         else:
@@ -4476,6 +4701,15 @@ class EditorApp:
                     result = "[خطا: برنامه تغییر نکرد؛ کاربر اجازه نداد.]"
             else:
                 ok, result = winget_action(action, call, base_dir, cancel)
+        elif tool in SKILL_TOOLS:
+            if tool in SKILL_WRITE_TOOLS and not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: مهارت تغییر نکرد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: مهارت تغییر نکرد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = execute_skill_tool(call)
         elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
@@ -4641,7 +4875,10 @@ class EditorApp:
             "\n\nپوشهٔ کاری فعلی: %s\n"
             "اگر کاربر دربارهٔ دسکتاپ یا پوشهٔ دیگری پرسید، اول ببین پوشهٔ کاری فعلی همان پوشه است یا نه. "
             "اگر بود، با ابزار list_dir مسیر \".\" را فهرست کن و جواب بده. "
-            "فقط اگر پوشهٔ خواسته‌شده بیرون از پوشهٔ کاری فعلی بود، بگو دسترسی نداری."
+            "فقط اگر پوشهٔ خواسته‌شده بیرون از پوشهٔ کاری فعلی بود، بگو دسترسی نداری.\n"
+            "برای دیدن، جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای "
+            "list_skills، write_skill و set_skill_enabled استفاده کن. "
+            "این ابزارها همیشه به پوشهٔ skills دسترسی دارند."
         ) % self.work_dir()
 
     def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
@@ -4764,16 +5001,10 @@ class EditorApp:
         self._keep_input_rtl()
         self.btn_send.configure(state="normal")
         self.btn_stop.configure(state="disabled")
-        self.online_check.configure(state="normal")
-        self.online_btn.configure(state="normal")
-        self.skills_btn.configure(state="normal")
-        self.restore_btn.configure(state="normal")
+        self.menu_btn.configure(state="normal")
+        self.more_btn.configure(state="normal")
         self.new_chat_btn.configure(state="normal")
-        self.desktop_chat_btn.configure(state="normal")
-        self.folder_btn.configure(state="normal")
         self.conv_combo.configure(state="readonly")
-        self.file_access_check.configure(state="normal")
-        self.web_access_check.configure(state="normal")
         self._sync_source_ui()
         self.root.configure(cursor="")
         if self.status_label.cget("text").startswith("در حال"):

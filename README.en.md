@@ -135,6 +135,7 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 - The **Skills** button in the top bar opens a checklist. Each tick is saved immediately.
 - The text of ticked skills is added to the model's system prompt in direct answers, task steps, and planning.
 - Ticks are saved in `tools/skills_config.json`.
+- The model uses `list_skills`, `write_skill`, and `set_skill_enabled` to search, create or edit, and enable or disable skills. Skill writes and changes need user approval.
 - Example: `tools/skills/short-answer.md`.
 
 ## Tests

@@ -158,6 +158,7 @@ class ToolSpecTests(unittest.TestCase):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
+                "list_skills", "write_skill", "set_skill_enabled",
             ],
         )
 
@@ -167,7 +168,7 @@ class ToolSpecTests(unittest.TestCase):
 
     def test_all_specs(self):
         specs = editor.build_online_tool_specs(True, True)
-        self.assertEqual(len(specs), 13)
+        self.assertEqual(len(specs), 16)
         for spec in specs:
             self.assertEqual(spec["type"], "function")
             fn = spec["function"]
@@ -726,6 +727,7 @@ class ToolLoopTests(OnlineTestCase):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
+                "list_skills", "write_skill", "set_skill_enabled",
             ],
         )
         sys_msg = first_body["messages"][0]
