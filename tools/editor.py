@@ -3255,6 +3255,158 @@ class EditorApp:
         self.append_step("پوشهٔ کاری تغییر کرد: " + conv["folder"], "done")
         return "break"
 
+    def on_search_conversations(self):
+        if self.busy:
+            return "break"
+        self._save_current_conversation()
+        dlg = tk.Toplevel(self.root)
+        dlg.title("جستجوی گفتگوها")
+        dlg.geometry("560x440")
+        dlg.transient(self.root)
+        tk.Label(
+            dlg, text="جستجو در عنوان و متن گفتگوها", font=("Tahoma", 10, "bold")
+        ).pack(pady=(10, 4))
+        entry = tk.Entry(dlg, font=("Tahoma", 10), justify="right")
+        entry.pack(fill="x", padx=12, pady=4)
+        entry.focus_set()
+        listbox = tk.Listbox(dlg, font=("Tahoma", 9), height=12)
+        listbox.pack(fill="both", expand=True, padx=12, pady=4)
+        preview = tk.Text(
+            dlg, height=5, font=("Tahoma", 9), wrap="word", state="disabled"
+        )
+        preview.pack(fill="x", padx=12, pady=4)
+        results = {"ids": []}
+
+        def refresh(*_):
+            q = entry.get().strip().lower()
+            listbox.delete(0, tk.END)
+            results["ids"] = []
+            for conv in self.conversations.get("conversations", []):
+                texts = [str(conv.get("title") or "")]
+                texts.extend(str(m.get("content") or "") for m in conv.get("history", []))
+                hay = " ".join(texts).lower()
+                if q and q not in hay:
+                    continue
+                snippet = ""
+                if q:
+                    for m in conv.get("history", []):
+                        c = str(m.get("content") or "")
+                        if q in c.lower():
+                            snippet = c.replace("\n", " ")[:90]
+                            break
+                label = "%s — %s" % (
+                    conv.get("title") or DEFAULT_CONVERSATION_TITLE,
+                    os.path.basename(str(conv.get("folder") or "")),
+                )
+                if snippet:
+                    label += "  |  " + snippet
+                results["ids"].append(conv["id"])
+                listbox.insert(tk.END, label)
+
+        def show_preview(*_):
+            idx = listbox.curselection()
+            preview.configure(state="normal")
+            preview.delete("1.0", "end")
+            if not idx:
+                preview.configure(state="disabled")
+                return
+            cid = results["ids"][idx[0]]
+            conv = None
+            for c in self.conversations.get("conversations", []):
+                if c.get("id") == cid:
+                    conv = c
+                    break
+            if conv:
+                lines = []
+                for m in conv.get("history", [])[:6]:
+                    role = "شما" if m.get("role") == "user" else "مدل"
+                    lines.append("%s: %s" % (role, str(m.get("content") or "")[:120]))
+                preview.insert("1.0", "\n".join(lines))
+            preview.configure(state="disabled")
+
+        def open_selected():
+            idx = listbox.curselection()
+            if not idx:
+                return
+            cid = results["ids"][idx[0]]
+            if cid != self.conversations.get("active_id"):
+                self._save_current_conversation()
+                self.conversations["active_id"] = cid
+                self.history = self._current_conversation()["history"]
+                save_conversations(self.conversations)
+                self._show_current_chat()
+                self._refresh_conversation_ui()
+            dlg.destroy()
+
+        entry.bind("<KeyRelease>", refresh)
+        listbox.bind("<<ListboxSelect>>", show_preview)
+        listbox.bind("<Double-Button-1>", lambda e: open_selected())
+        btns = tk.Frame(dlg)
+        btns.pack(fill="x", padx=12, pady=8)
+        tk.Button(btns, text="باز کردن", command=open_selected).pack(side="left")
+        tk.Button(btns, text="بستن", command=dlg.destroy).pack(side="right")
+        refresh()
+        return "break"
+
+    def on_export_conversation(self):
+        if self.busy:
+            return "break"
+        conv = self._current_conversation()
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            defaultextension=".txt",
+            filetypes=[("متن", "*.txt"), ("Markdown", "*.md")],
+            title="خروجی گفتگو",
+        )
+        if not path:
+            return "break"
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# %s\n" % (conv.get("title") or DEFAULT_CONVERSATION_TITLE))
+                f.write("پوشه: %s\n" % conv.get("folder"))
+                f.write("تاریخ ساخت: %s\n\n" % conv.get("created"))
+                for m in conv.get("history", []):
+                    role = "شما" if m.get("role") == "user" else "مدل"
+                    f.write("## %s\n%s\n\n" % (role, m.get("content", "")))
+            messagebox.showinfo("خروجی", "گفتگو ذخیره شد.", parent=self.root)
+        except Exception as exc:
+            messagebox.showerror("خروجی", "ذخیره نشد: %s" % exc, parent=self.root)
+        return "break"
+
+    def on_export_all_conversations(self):
+        if self.busy:
+            return "break"
+        self._save_current_conversation()
+        folder = filedialog.askdirectory(
+            parent=self.root, title="پوشهٔ ذخیرهٔ خروجی همهٔ گفتگوها"
+        )
+        if not folder:
+            return "break"
+        count = 0
+        try:
+            for conv in self.conversations.get("conversations", []):
+                safe = re.sub(r"[^\w\-]", "_", str(conv.get("title") or "conv"))[:40]
+                if not safe:
+                    safe = "conv"
+                path = os.path.join(folder, "%s.txt" % safe)
+                n = 1
+                base = path
+                while os.path.exists(path):
+                    path = base.replace(".txt", "_%d.txt" % n)
+                    n += 1
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("# %s\n" % (conv.get("title") or DEFAULT_CONVERSATION_TITLE))
+                    f.write("پوشه: %s\n" % conv.get("folder"))
+                    f.write("تاریخ ساخت: %s\n\n" % conv.get("created"))
+                    for m in conv.get("history", []):
+                        role = "شما" if m.get("role") == "user" else "مدل"
+                        f.write("## %s\n%s\n\n" % (role, m.get("content", "")))
+                count += 1
+            messagebox.showinfo("خروجی", "%d گفتگو ذخیره شد." % count, parent=self.root)
+        except Exception as exc:
+            messagebox.showerror("خروجی", "ذخیره نشد: %s" % exc, parent=self.root)
+        return "break"
+
     # ----- layout -----
     def _build_ui(self):
         # top bar: active model label + one menu + status
@@ -3304,6 +3456,15 @@ class EditorApp:
             font=("Tahoma", 9, "bold"),
         )
         self.status_label.pack(side="left", padx=(12, 4))
+
+        self.access_status_label = tk.Label(
+            top,
+            text="دسترسی: -",
+            fg="#374151",
+            bg="#ffffff",
+            font=("Tahoma", 9),
+        )
+        self.access_status_label.pack(side="left", padx=(4, 8))
 
         self.menu_btn = tk.Button(
             top,
@@ -3537,6 +3698,16 @@ class EditorApp:
         self.chat_more_menu.add_command(
             label="تغییر پوشهٔ کاری", command=self.on_change_folder
         )
+        self.chat_more_menu.add_separator()
+        self.chat_more_menu.add_command(
+            label="جستجوی گفتگوها", command=self.on_search_conversations
+        )
+        self.chat_more_menu.add_command(
+            label="خروجی گفتگوی فعلی", command=self.on_export_conversation
+        )
+        self.chat_more_menu.add_command(
+            label="خروجی همهٔ گفتگوها", command=self.on_export_all_conversations
+        )
         self.conv_var = tk.StringVar()
         self.conv_combo = ttk.Combobox(
             header,
@@ -3587,6 +3758,8 @@ class EditorApp:
         )
         self._bind_chat_wheel(self.chat_canvas)
         self._bind_chat_wheel(self._chat_inner)
+
+        self._refresh_access_status()
 
         self.paned.add(self.chat_panel, minsize=300)
 
@@ -3711,18 +3884,94 @@ class EditorApp:
                 "آماده - آنلاین" if self.online_var.get() else "آماده", "#006400"
             )
         self._sync_source_ui()
+        if self.online_var.get():
+            self.append_chat("آنلاین", "دسترسی به AI آنلاین فعال شد.")
+        else:
+            self.append_chat("آنلاین", "دسترسی به AI آنلاین غیرفعال شد.")
+        self._refresh_access_status()
 
     def _on_toggle_file_access(self):
         if self.file_access_var.get():
             self.append_chat("فایل", "دسترسی به فایل‌ها فعال شد.")
         else:
             self.append_chat("فایل", "دسترسی به فایل‌ها غیرفعال شد.")
+        self._refresh_access_status()
 
     def _on_toggle_web_access(self):
         if self.web_access_var.get():
             self.append_chat("وب", "دسترسی به وب فعال شد.")
         else:
             self.append_chat("وب", "دسترسی به وب غیرفعال شد.")
+        self._refresh_access_status()
+
+    def _refresh_access_status(self):
+        """Show which accesses are active in the top bar."""
+        if not hasattr(self, "access_status_label"):
+            return
+        parts = []
+        parts.append("آنلاین: " + ("✓" if self.online_var.get() else "✗"))
+        parts.append("فایل: " + ("✓" if self.file_access_var.get() else "✗"))
+        parts.append("وب: " + ("✓" if self.web_access_var.get() else "✗"))
+        self.access_status_label.configure(text="دسترسی: " + " | ".join(parts))
+
+    def _access_kind_label(self, kind):
+        return {"online": "AI آنلاین", "file": "فایل‌ها", "web": "وب"}.get(kind, kind)
+
+    def _access_status_text(self):
+        lines = ["دسترسی‌های فعال:"]
+        lines.append("- AI آنلاین: " + ("فعال" if self.online_var.get() else "غیرفعال"))
+        lines.append("- فایل‌ها: " + ("فعال" if self.file_access_var.get() else "غیرفعال"))
+        lines.append("- وب: " + ("فعال" if self.web_access_var.get() else "غیرفعال"))
+        lines.append("برای تغییر بنویسید: فعال کردن دسترسی وب / غیرفعال کردن دسترسی فایل")
+        return "\n".join(lines)
+
+    def _access_intent(self, msg):
+        """Return (kind, enable) or ('status', None) or None."""
+        t = (msg or "").strip().lower()
+        if not t or len(t) > 80:
+            return None
+        kind = None
+        if any(k in t for k in ("وب", "web", "اینترنت", "internet")):
+            kind = "web"
+        elif any(k in t for k in ("فایل", "file", "پوشه", "folder")):
+            kind = "file"
+        elif any(k in t for k in ("آنلاین", "online")):
+            kind = "online"
+        if kind is None:
+            if any(k in t for k in ("دسترسی", "access", "مجوز", "permission")):
+                return ("status", None)
+            return None
+        enable = None
+        if any(k in t for k in ("غیرفعال", "خاموش", "off", "disable", "ببند", "قطع")):
+            enable = False
+        elif any(k in t for k in ("فعال", "روشن", "on", "enable", "باز")):
+            enable = True
+        if enable is None:
+            if any(k in t for k in ("وضعیت", "status", "؟", "?")):
+                return ("status", None)
+            return None
+        return (kind, enable)
+
+    def _handle_access_intent(self, intent):
+        if intent and intent[0] == "status":
+            self.append_chat("سیستم", self._access_status_text())
+            return
+        kind, enable = intent
+        label = self._access_kind_label(kind)
+        action = "فعال" if enable else "غیرفعال"
+        if not messagebox.askyesno(
+            "دسترسی", "دسترسی %s %s شود؟" % (label, action), parent=self.root
+        ):
+            self.append_chat("سیستم", "انجام نشد.")
+            return
+        var = {"online": self.online_var, "file": self.file_access_var, "web": self.web_access_var}[kind]
+        var.set(bool(enable))
+        if kind == "online":
+            self._on_toggle_online()
+        elif kind == "file":
+            self._on_toggle_file_access()
+        else:
+            self._on_toggle_web_access()
 
     def _on_model_selected(self, event=None):
         value = self.model_var.get().strip()
@@ -4458,6 +4707,11 @@ class EditorApp:
         msg = self.input_text.get("1.0", "end-1c").strip()
         if not msg:
             return
+        intent = self._access_intent(msg)
+        if intent is not None:
+            self._handle_access_intent(intent)
+            self.input_text.delete("1.0", "end")
+            return
         model = (self._local_model or self.model_var.get()).strip()
         # No local model? Use online automatically if a provider is set up.
         want_online = self.online_var.get() or (
@@ -4512,7 +4766,7 @@ class EditorApp:
             target=self._run_task,
             args=(
                 msg, model, online, self.cancel_event, history,
-                bool(self.file_access_var.get()), bool(self.web_access_var.get()),
+                True, True,
             ),
             daemon=True,
         )
@@ -4618,6 +4872,51 @@ class EditorApp:
                 return False
         return answer["ok"]
 
+    def _ensure_access(self, kind, cancel):
+        """Grant file/web access on demand with a small question."""
+        if not hasattr(self, "file_access_var") or not hasattr(self, "web_access_var"):
+            return True
+        var = self.file_access_var if kind == "file" else self.web_access_var
+        if var is None:
+            return True
+        if var.get():
+            return True
+        if cancel is None or cancel.is_set():
+            return False
+        label = "فایل‌ها" if kind == "file" else "وب"
+        answer = {"ok": False}
+        done = threading.Event()
+
+        def ask():
+            try:
+                answer["ok"] = bool(
+                    messagebox.askyesno(
+                        "دسترسی", "اجازه دسترسی به %s داده شود؟" % label, parent=self.root
+                    )
+                )
+            except Exception:
+                answer["ok"] = False
+            finally:
+                done.set()
+
+        try:
+            self.root.after(0, ask)
+        except Exception:
+            return False
+        while not done.wait(0.1):
+            if cancel.is_set():
+                return False
+        if answer["ok"]:
+            var.set(True)
+            try:
+                self.root.after(
+                    0,
+                    self._on_toggle_file_access if kind == "file" else self._on_toggle_web_access,
+                )
+            except Exception:
+                pass
+        return answer["ok"]
+
     def _handle_tool(self, call, cancel):
         base_dir = self.work_dir()
         tool = str(call.get("tool") or "").strip()
@@ -4654,7 +4953,13 @@ class EditorApp:
         self.root.after(
             0, lambda: self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
         )
-        if tool == "list_installed_apps":
+        if tool in WEB_LABELS and not self._ensure_access("web", cancel):
+            ok = False
+            result = "[خطا: دسترسی به وب داده نشد.]"
+        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and not self._ensure_access("file", cancel):
+            ok = False
+            result = "[خطا: دسترسی به فایل‌ها داده نشد.]"
+        elif tool == "list_installed_apps":
             ok, result = list_installed_apps()
         elif tool == "open_path":
             err = open_target_error(_open_target_text(call))
