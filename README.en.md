@@ -9,11 +9,18 @@ A Persian-language desktop chat app built with Python and Tkinter. It works with
 ## Features
 
 - The active model is shown in the top bar.
-- Options to allow file access and web access (page reading and search).
+- Two top-bar toggles: "اینترنت" (online AI and web tools together) and "فایل" (files and commands).
 - Chat memory and reusable skills.
 - Simple questions are answered directly; complex tasks are split into small steps.
 - Streaming replies: the answer appears in the chat window as it arrives.
 - Native tool calling for online models.
+- Numbered command queue: type the next commands while the AI is answering, edit or delete pending ones, and they run one after another.
+- Queue jumps and loops: "برو به فرمان ۴" (go to command 4), "از مرحله ۲ دوباره اجرا کن" (rerun from step 2), or "۳ بار پرش کن به ۴" (jump to command 4 three times).
+- Text edit/delete commands: "فرمان ۲ را حذف کن" or "دستور ۳ را ویرایش کن به: متن جدید".
+- Human-like replies: when internet is off and you ask for a web search, the app plainly replies "دسترسی اینترنت ندارم" (I have no internet access); "ادامه بده" resumes a paused queue or continues the last option/step of the previous answer.
+- Repeated error messages are shown only once.
+- Self-code editing: the `tools` folder (including `tools/editor.py`) is writable from any working folder so the assistant can improve itself.
+- Standing permissions: with the top-bar access toggles on, tools run without asking again; the current-activity strip shows exactly what is executing.
 
 ## Run on Windows
 
@@ -88,7 +95,7 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 
 ## Online API settings
 
-- Tick **Use online AI** and open **API settings** next to it.
+- Tick **اینترنت** in the top bar and open **تنظیمات AI آنلاین** (online AI settings) from the **منو** menu. That single toggle enables both online AI and web tools.
 - For each service, enter a name, base URL, API key (if needed), and model name. The app adds `/chat/completions` to the base URL itself.
 - You can add several services. They are tried in list order; if one fails or returns an empty answer, the app automatically tries the next one.
 - Services that need no API key: Free.ai, Kilo Gateway, BlockRun, OVHcloud.
@@ -97,12 +104,27 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 ## Native tool calling for online models
 
 - In online mode, the app sends tools in the standard API format (`tools` list with each tool's name and arguments). The model decides which tool to call.
-- Only allowed tools are sent: with **Allow file access** on, five file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`); with **Allow web access** on, three web tools (`search_web`, `fetch_url`, `get_weather`).
+- Only allowed tools are sent: with the **فایل** toggle on, five file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`); with the **اینترنت** toggle on, three web tools (`search_web`, `fetch_url`, `get_weather`).
 - The app runs the tool call from the model and sends the result back with the `tool` role. This repeats up to 6 rounds until the model writes a final answer.
-- All local-mode rules also apply here: access only inside the working folder, settings and history files are blocked, an approval prompt appears for writing and editing, and a backup is made before each change.
+- All local-mode rules also apply here: access only inside the working folder (plus the app's own `tools` folder for self-editing), settings and history files are blocked, an approval prompt appears for writing and editing, and a backup is made before each change.
 - Before applying a change, the approval prompt shows a summary: the first lines of content for a new file, removed (-) and added (+) lines for a replacement, and old and new text for an edit.
 - If a tool is not allowed or an argument is invalid, the app sends an error message back to the model so it can try again.
 - Local Ollama models call tools with `[[FILE_TOOL]]` and `[[WEB_TOOL]]` text blocks, as before.
+
+## Command queue, jumps, and standing permissions
+
+- While the AI is replying, the input box stays enabled. Type the next message and press Enter to add it to the queue; the send button changes to "افزودن به صف" (add to queue).
+- Queued commands are numbered 1, 2, 3, ... in the panel above the input box. Pending commands have Edit and Delete buttons (or double-click the row) and can be changed while the current answer is still running. The next command starts automatically when the current one finishes.
+- Stop pauses the current task and leaves pending commands queued; "ادامهٔ صف" or typing "ادامه بده" resumes them, and "پاک کردن صف" clears the queue.
+- Edit/delete with text: "فرمان ۲ را حذف کن" removes command 2; "دستور ۳ را ویرایش کن" opens the edit dialog; "فرمان ۳ را ویرایش کن به: متن جدید" replaces it inline. Only pending commands can be edited or deleted, and numbering updates after a delete.
+- Jump: type "برو به فرمان ۴" (or "برو به ۴", "از مرحله ۲ دوباره اجرا کن", "goto 4"). After the current command finishes, execution jumps to command 4 and skipped commands are marked as skipped.
+- Loop: type "۳ بار پرش کن به ۴" (or "3 times jump to 4", "jump to 4 3 times", "فرمان 4 را 3 بار اجرا کن"). The segment from command 4 to the end of the queue runs three times in total. The same jump typed while idle restarts the finished queue from the target.
+- "ادامه بده" (continue): resumes a paused queue with pending commands; if the queue is finished, reruns the last command with a hint to continue from the last option/step of the previous answer; if there is no queue, tells the model to continue the previous answer from its last option/step.
+- The two top-bar toggles (**اینترنت** and **فایل**) are the standing permissions. **اینترنت** is one unified permission for both online AI and web tools; when the online API is not configured it enables web only and reminds you to complete online settings. When **فایل** is on, file writes/edits, commands, winget actions, opening paths, and skill changes run without another approval dialog; when it is off, file and command tools are not offered to the model.
+- When internet is off and a message asks for a web search or page read, the app does not ask for approval and does not invent an answer: it replies "دسترسی اینترنت ندارم" (I have no internet access) with a hint to turn on the "اینترنت" toggle. A direct web tool call is also rejected with the same message.
+- The app's own source folder (`tools`, including `tools/editor.py`) is readable and writable from any working folder, so the assistant can edit its own code; settings files, chat history, and the backup folder remain blocked.
+- The "فعالیت فعلی" strip below the top bar shows what is executing right now (the queue command or the exact tool and its target). Tool output is also shown in the chat.
+- Repeated identical tool/command errors are displayed only once in the chat and once in the steps panel.
 
 ## Streaming replies
 
@@ -147,7 +169,7 @@ python -m unittest discover -s tests
 ```
 
 - On Linux, run the same command with `python3`.
-- 79 tests in three files: file guard and paths (`tests/test_editor_guard.py`), backup and restore (`tests/test_editor_backup.py`), and online tools, failover, streaming, and approval prompt text (`tests/test_online_tools.py`).
+- Tests live in four files: file guard and paths (`tests/test_editor_guard.py`), backup and restore (`tests/test_editor_backup.py`), online tools, failover, streaming, and approval prompt text (`tests/test_online_tools.py`), and the command queue, jumps/loops, internet permission, and error dedupe (`tests/test_command_queue.py`).
 - The online tests use a local sample server and do not connect to the outside network.
 
 ## Saved files (not in git)
