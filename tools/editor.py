@@ -79,7 +79,8 @@ FILE_TOOL_SYSTEM = (
     "یا با «گفتگوی جدید» گفتگویی با آن پوشه بسازد؛ برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
     "اما اگر پوشهٔ کاری فعلی همان پوشه است (مثلاً دسکتاپ)، با ابزار list_dir محتویات آن را ببین. "
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
-    "اگر کاربر کار روی فایل نخواست، فقط جواب بده."
+    "اگر کاربر کار روی فایل نخواست، فقط جواب بده.\n"
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان."
 )
 
 NATIVE_TOOL_SYSTEM = (
@@ -99,7 +100,8 @@ NATIVE_TOOL_SYSTEM = (
     "مسیر بیرون را امتحان نکن؛ بگو دسترسی نداری و از او بخواه با دکمهٔ «تغییر پوشه» "
     "پوشهٔ کاری را عوض کند یا با «گفتگوی جدید» گفتگویی با آن پوشه بسازد؛ "
     "برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
-    "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین."
+    "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین.\n"
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -3843,7 +3845,7 @@ class EditorApp:
         self.input_text.tag_configure("rtl", justify="right")
         self.input_text.tag_add("rtl", "1.0", "end")
         self.input_text.bind("<KeyPress>", self._on_input_key, add="+")
-        self.input_text.bind("<KeyRelease>", self._keep_input_rtl, add="+")
+        # Do not re-apply the rtl tag on every key release; it can scramble typing.
         self.input_text.bind("<Return>", self._on_enter)
         # Paste/Copy/Cut: this Tk build has no Ctrl+V binding, so bind them directly.
         self._last_paste = (0.0, "")
@@ -4083,8 +4085,8 @@ class EditorApp:
             if ctrl and (ks == "x" or kc == 88):
                 self.input_text.event_generate("<<Cut>>")
                 return "break"
-        self._keep_input_rtl()
-        self.root.after_idle(self._keep_input_rtl)
+        # Keep the rtl tag on the existing text; do not re-apply on every key,
+        # because that can move the insertion point and scramble typing.
 
     def _select_all_input(self, event=None):
         self.input_text.tag_add("sel", "1.0", "end-1c")
@@ -4152,8 +4154,6 @@ class EditorApp:
         if self.input_text.tag_ranges("sel"):
             self.input_text.delete("sel.first", "sel.last")
         self.input_text.insert("insert", text)
-        self._keep_input_rtl()
-        self.root.after_idle(self._keep_input_rtl)
         return "break"
 
     def _online_config_complete(self):
