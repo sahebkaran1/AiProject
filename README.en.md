@@ -19,8 +19,10 @@ A Persian-language desktop chat app built with Python and Tkinter. It works with
 - Text edit/delete commands: "فرمان ۲ را حذف کن" or "دستور ۳ را ویرایش کن به: متن جدید".
 - Human-like replies: when internet is off and you ask for a web search, the app plainly replies "دسترسی اینترنت ندارم" (I have no internet access); "ادامه بده" resumes a paused queue or continues the last option/step of the previous answer.
 - Repeated error messages are shown only once.
-- Self-code editing: the `tools` folder (including `tools/editor.py`) is writable from any working folder so the assistant can improve itself.
-- Standing permissions: with the top-bar access toggles on, tools run without asking again; the current-activity strip shows exactly what is executing.
+- Self-code editing: the `tools` folder (including `tools/editor.py`) is writable from any working folder so the assistant can improve itself. Editing the app's own source and creating, editing, or toggling skills always show a separate approval dialog with a preview, even when file access is on.
+- Standing permissions: with the top-bar access toggles on, ordinary tasks run without asking again; the current-activity strip shows exactly what is executing.
+- Clarifying questions: the assistant can call the `ask_user` tool to ask you a question in a dialog and continue after you answer.
+- Correct Persian/RTL display: the input box, chat bubbles, steps, queue rows, and labels keep Persian word order (paths, URLs, parentheses, and percentages) right-to-left while English/code lines stay left-to-right. Invisible display marks are stripped from sent, stored, and copied text.
 
 ## Run on Windows
 
@@ -103,8 +105,8 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 
 ## Native tool calling for online models
 
-- In online mode, the app sends tools in the standard API format (`tools` list with each tool's name and arguments). The model decides which tool to call.
-- Only allowed tools are sent: with the **فایل** toggle on, five file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`); with the **اینترنت** toggle on, three web tools (`search_web`, `fetch_url`, `get_weather`).
+- In online mode, the app sends tools in the standard API format (`tools` list with each tool's name and arguments). The model decides which tool to call. The `ask_user` tool is always included and works even when both toggles are off.
+- Only allowed tools are sent: with the **فایل** toggle on, the file tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `make_dir`, skill tools, and the app-control tools); with the **اینترنت** toggle on, three web tools (`search_web`, `fetch_url`, `get_weather`).
 - The app runs the tool call from the model and sends the result back with the `tool` role. This repeats up to 6 rounds until the model writes a final answer.
 - All local-mode rules also apply here: access only inside the working folder (plus the app's own `tools` folder for self-editing), settings and history files are blocked, an approval prompt appears for writing and editing, and a backup is made before each change.
 - Before applying a change, the approval prompt shows a summary: the first lines of content for a new file, removed (-) and added (+) lines for a replacement, and old and new text for an edit.
@@ -120,7 +122,9 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 - Jump: type "برو به فرمان ۴" (or "برو به ۴", "از مرحله ۲ دوباره اجرا کن", "goto 4"). After the current command finishes, execution jumps to command 4 and skipped commands are marked as skipped.
 - Loop: type "۳ بار پرش کن به ۴" (or "3 times jump to 4", "jump to 4 3 times", "فرمان 4 را 3 بار اجرا کن"). The segment from command 4 to the end of the queue runs three times in total. The same jump typed while idle restarts the finished queue from the target.
 - "ادامه بده" (continue): resumes a paused queue with pending commands; if the queue is finished, reruns the last command with a hint to continue from the last option/step of the previous answer; if there is no queue, tells the model to continue the previous answer from its last option/step.
-- The two top-bar toggles (**اینترنت** and **فایل**) are the standing permissions. **اینترنت** is one unified permission for both online AI and web tools; when the online API is not configured it enables web only and reminds you to complete online settings. When **فایل** is on, file writes/edits, commands, winget actions, opening paths, and skill changes run without another approval dialog; when it is off, file and command tools are not offered to the model.
+- The two top-bar toggles (**اینترنت** and **فایل**) are the standing permissions. **اینترنت** is one unified permission for both online AI and web tools; when the online API is not configured it enables web only and reminds you to complete online settings. When **فایل** is on, ordinary project file writes/edits, commands, winget actions, and opening paths run without another approval dialog; when it is off, file and command tools are not offered to the model.
+- Editing the app's own source (`write_file`/`edit_file` inside `tools`) and creating, editing, or toggling skills **always** show a separate yes/no approval dialog with a change preview, even when **فایل** is on. If you answer No, nothing changes.
+- Safe self-upgrade cycle: before the first source edit in a command, the current `tools` folder is committed to git (that folder only; unrelated changes elsewhere stay untouched). If the commit cannot be made, the edit is refused. When the command finishes, all Python files are syntax-checked and the `tests/` suite is run; on failure or cancellation, all self-upgrade edits are rolled back to that commit and their backup entries are discarded. On success the changes stay and a message tells you to restart the app to activate the new version.
 - When internet is off and a message asks for a web search or page read, the app does not ask for approval and does not invent an answer: it replies "دسترسی اینترنت ندارم" (I have no internet access) with a hint to turn on the "اینترنت" toggle. A direct web tool call is also rejected with the same message.
 - The app's own source folder (`tools`, including `tools/editor.py`) is readable and writable from any working folder, so the assistant can edit its own code; settings files, chat history, and the backup folder remain blocked.
 - The "فعالیت فعلی" strip below the top bar shows what is executing right now (the queue command or the exact tool and its target). Tool output is also shown in the chat.
@@ -157,8 +161,23 @@ Examples of other models: `ollama pull qwen2.5:3b` or `ollama pull llama3.2:3b`.
 - The **Skills** button in the top bar opens a checklist. Each tick is saved immediately.
 - The text of ticked skills is added to the model's system prompt in direct answers, task steps, and planning.
 - Ticks are saved in `tools/skills_config.json`.
-- The model uses `list_skills`, `write_skill`, and `set_skill_enabled` to search, create or edit, and enable or disable skills. Skill writes and changes need user approval.
+- The model uses `list_skills`, `write_skill`, and `set_skill_enabled` to search, create or edit, and enable or disable skills. Skill writes and changes always show a preview and a separate approval dialog, even when file access is on.
 - Example: `tools/skills/short-answer.md`.
+
+## Asking the user a question
+
+- When information is missing or an important choice must be made, the model can call `ask_user` instead of guessing.
+- In online mode the tool is sent in the API tool list. Local models write a `[[FILE_TOOL]]` block with `{"tool": "ask_user", "question": "..."}` or `[[ask_user]]...[[/ask_user]]`.
+- The "پرسش دستیار" dialog shows the question right-to-left and uses the same RTL-aware input for the answer. Send with the button or Enter, add a line with Shift+Enter, and cancel with the button, Esc, or closing the window.
+- The answer goes back to the model so it can continue the task; the question and answer are recorded in the chat and history. Cancelling returns an error to the model instead of hanging the task.
+- `ask_user` needs neither the file nor the internet toggle.
+
+## Persian and RTL display
+
+- Tk 8.6 shapes Persian glyphs correctly, but the base direction of each paragraph must be set. The app puts an invisible RLM at the start of every Persian line so word order, paths, URLs, parentheses, and percentages display correctly.
+- Pure English or code lines such as `print("ok")` are left untouched and stay left-to-right.
+- In the input box the mark is added while typing or pasting on each Persian line and stripped when the message is sent, copied, or stored, so saved and model-bound text stays clean.
+- The same helpers cover chat bubbles, task steps, queue rows, the activity strip, and the folder label. Text copied from the chat is placed on the clipboard without invisible marks.
 
 ## Tests
 
@@ -169,7 +188,7 @@ python -m unittest discover -s tests
 ```
 
 - On Linux, run the same command with `python3`.
-- Tests live in four files: file guard and paths (`tests/test_editor_guard.py`), backup and restore (`tests/test_editor_backup.py`), online tools, failover, streaming, and approval prompt text (`tests/test_online_tools.py`), and the command queue, jumps/loops, internet permission, and error dedupe (`tests/test_command_queue.py`).
+- Tests live in `tests/`: file guard and paths (`test_editor_guard.py`), backup and restore (`test_editor_backup.py`), online tools, failover, streaming, and approval prompt text (`test_online_tools.py`), command queue, jumps/loops, internet permission, and error dedupe (`test_command_queue.py`), skills (`test_skill_tools.py`), conversations (`test_conversations.py`), RTL display, `ask_user`, and explicit self-edit/skill approval (`test_rtl_ask_approval.py`), and self-upgrade safety: checkpoint commit, test validation, and automatic rollback (`test_self_upgrade.py`).
 - The online tests use a local sample server and do not connect to the outside network.
 
 ## Saved files (not in git)

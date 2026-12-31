@@ -181,6 +181,18 @@ class ToolSpecTests(unittest.TestCase):
     def test_no_specs_when_nothing_enabled(self):
         self.assertEqual(editor.build_online_tool_specs(False, False), [])
 
+    def test_ask_user_spec_can_be_included_always(self):
+        specs = editor.build_online_tool_specs(False, False, include_ask_user=True)
+        self.assertEqual(self.names(specs), ["ask_user"])
+        self.assertEqual(
+            specs[0]["function"]["parameters"]["required"], ["question"]
+        )
+        both = editor.build_online_tool_specs(True, True, include_ask_user=True)
+        self.assertEqual(
+            self.names(both)[0], "ask_user"
+        )
+        self.assertEqual(len(both), 17)
+
     def test_parse_tool_arguments(self):
         self.assertEqual(editor._parse_tool_arguments({"path": "a"}), {"path": "a"})
         self.assertEqual(editor._parse_tool_arguments('{"path": "a"}'), {"path": "a"})
@@ -702,6 +714,25 @@ class ToolLoopTests(OnlineTestCase):
         self.assertIn("پوشهٔ کاری فعلی: " + editor.BASE_DIR, sys_msg)
         self.assertIn("list_dir", sys_msg)
 
+    def test_ask_user_allowed_without_file_or_web(self):
+        app, fake = make_app(False, False)
+        self.server.reply_sse(
+            tool_sse(
+                [{"index": 0, "id": "a1", "function": {"name": "ask_user", "arguments": '{"question":"کدام؟"}'}}]
+            )
+        )
+        self.server.reply_sse(text_sse(["جواب نهایی"]))
+        answer = self.run_loop(app)
+        self.assertEqual(answer, "جواب نهایی")
+        self.assertEqual(len(fake.tool_calls), 1)
+        self.assertEqual(fake.tool_calls[0]["tool"], "ask_user")
+        self.assertEqual(fake.tool_calls[0]["question"], "کدام؟")
+        names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
+        self.assertEqual(names, ["ask_user"])
+        tool_msg = self.server.requests[1]["body"]["messages"][-1]
+        self.assertEqual(tool_msg["role"], "tool")
+        self.assertEqual(tool_msg["content"], "نتیجه: ask_user")
+
     def test_native_tool_round_trip(self):
         app, fake = make_app(True, False)
         fake.tool_results["read_file"] = "محتوای فایل: سلام"
@@ -724,6 +755,7 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(
             [t["function"]["name"] for t in first_body["tools"]],
             [
+                "ask_user",
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
@@ -829,7 +861,9 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(fake.tool_calls[0]["tool"], "fetch_url")
         self.assertEqual(fake.tool_calls[0]["url"], "https://example.com")
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
-        self.assertEqual(names, ["search_web", "fetch_url", "get_weather"])
+        self.assertEqual(
+            names, ["ask_user", "search_web", "fetch_url", "get_weather"]
+        )
 
     def test_reading_web_content_marks_the_task(self):
         app, fake = make_app(True, True)
