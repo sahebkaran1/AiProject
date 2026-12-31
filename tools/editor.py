@@ -48,12 +48,12 @@ PREFERRED_MODELS = (
     "llama3.2:3b",
 )
 
-DIRECT_SYSTEM = "شما یک دستیار فارسی هستید. به پیام کاربر مستقیم و کامل جواب بده."
+DIRECT_SYSTEM = "شما یک دستیار فارسی هستید. به پیام کاربر مستقیم و کامل جواب بده.\nدر پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 PLAN_SYSTEM = (
     "شما یک برنامه‌ریز هستید که کارهای پیچیده را به مراحل کوچک تقسیم می‌کند. "
     "فقط مراحل را بنویس، توضیح اضافی نده."
 )
-STEP_SYSTEM = "شما یک دستیار فارسی هستید که هر مرحله را اجرا می‌کند. فقط نتیجه این مرحله را بنویس."
+STEP_SYSTEM = "شما یک دستیار فارسی هستید که هر مرحله را اجرا می‌کند. فقط نتیجه این مرحله را بنویس.\nدر پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 
 FILE_TOOL_SYSTEM = (
     "شما به فایل‌های سیستم دسترسی دارید. "
@@ -83,7 +83,7 @@ FILE_TOOL_SYSTEM = (
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
     "اگر کاربر کار روی فایل نخواست، فقط جواب بده.\n"
     "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
-    "در پایان هر پاسخ، 2 تا 3 پیشنهاد کوتاه برای گام بعدی بده."
+    "در پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 )
 
 NATIVE_TOOL_SYSTEM = (
@@ -105,7 +105,7 @@ NATIVE_TOOL_SYSTEM = (
     "برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
     "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین.\n"
     "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
-    "در پایان هر پاسخ، 2 تا 3 پیشنهاد کوتاه برای گام بعدی بده."
+    "در پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -6333,6 +6333,35 @@ class EditorApp:
             "این ابزارها همیشه به پوشهٔ skills دسترسی دارند."
         ) % (self.work_dir(), APP_DIR)
 
+    def _ensure_suggestions(self, answer, model, online, cancel):
+        """Guarantee a labeled suggestions block at the end of an answer."""
+        if not answer or "پیشنهادهای بعدی:" in answer:
+            return answer
+        if cancel.is_set():
+            return answer
+        suggestion_text = ""
+        try:
+            sys_text = (
+                "فقط 2 تا 3 پیشنهاد کوتاه برای گام بعدی بنویس. "
+                "هر پیشنهاد در یک خط جداگانه با - شروع شود. بدون توضیح اضافی."
+            )
+            prompt = "پاسخ زیر را بخوان و پیشنهاد بده:\n" + str(answer)[-1200:]
+            msgs = build_messages(sys_text, prompt)
+            suggestion_text = chat_messages(
+                model, msgs, cancel, max_tokens=128, online=online,
+            )
+        except Exception:
+            suggestion_text = ""
+        if cancel.is_set():
+            return answer
+        suggestion_text = (suggestion_text or "").strip()
+        if (not suggestion_text or suggestion_text.startswith("[خطا")
+                or "پیشنهادهای بعدی:" not in suggestion_text and not suggestion_text.startswith("-")):
+            suggestion_text = "- توضیح بیشتر بخواهید\n- سوال دیگری بپرسید\n- گام بعدی را ادامه دهید"
+        if "پیشنهادهای بعدی:" not in suggestion_text:
+            suggestion_text = "پیشنهادهای بعدی:\n" + suggestion_text
+        return str(answer).rstrip() + "\n\n" + suggestion_text
+
     def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
         self.root.after(0, lambda: self._set_status("در حال پاسخ مستقیم...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
@@ -6355,6 +6384,7 @@ class EditorApp:
             return
 
         if answer and not answer.startswith("[خطا"):
+            answer = self._ensure_suggestions(answer, model, online, cancel)
             self._add_history("assistant", answer)
         close(final=answer or "[پاسخ خالی]")
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
@@ -6431,10 +6461,13 @@ class EditorApp:
             results.append(entry)
             if result and not result.startswith("[خطا"):
                 saved.append(entry)
+            display_entry = entry
+            if result and not result.startswith("[خطا"):
+                display_entry = self._ensure_suggestions(entry, model, online, cancel)
             self.root.after(
                 0, lambda step=step: self.append_step("انجام شد: " + step, "done")
             )
-            step_close(final=entry)
+            step_close(final=display_entry)
 
         if saved:
             self._add_history("assistant", "\n".join(saved))
