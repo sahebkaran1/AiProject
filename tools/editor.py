@@ -37,6 +37,7 @@ CONVERSATIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c
 COMMAND_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "command_log.jsonl")
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
+USER_INFO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_info.txt")
 ONLINE_TIMEOUT = 45
 ONLINE_FREE_TIMEOUT = 12
 ONLINE_TOTAL_TIMEOUT = 100
@@ -66,9 +67,10 @@ FILE_TOOL_SYSTEM = (
     "winget_install (package و source و timeout)، "
     "winget_uninstall (package و timeout)، "
     "list_skills (query)، write_skill (name و content و enabled)، "
-    "set_skill_enabled (name و enabled). هر بار فقط یک ابزار را صدا بزن. "
+    "set_skill_enabled (name و enabled)، save_user_info (text). هر بار فقط یک ابزار را صدا بزن. "
     "برای جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای مهارت استفاده کن؛ "
     "پوشهٔ skills همیشه با این ابزارها در دسترس است. "
+    "برای ذخیرهٔ اطلاعات کاربر (نام، ترجیحات، واقعیت‌ها) از save_user_info استفاده کن. "
     "دستور run_command و ابزارهای winget فقط بعد از تأیید کاربر اجرا می‌شوند و خروجی آن‌ها محدود است. "
     "در ابزارهای winget، شناسهٔ دقیق بستهٔ winget را بده (مثل Google.Chrome). "
     "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
@@ -80,7 +82,8 @@ FILE_TOOL_SYSTEM = (
     "اما اگر پوشهٔ کاری فعلی همان پوشه است (مثلاً دسکتاپ)، با ابزار list_dir محتویات آن را ببین. "
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
     "اگر کاربر کار روی فایل نخواست، فقط جواب بده.\n"
-    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان."
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
+    "در پایان هر پاسخ، 2 تا 3 پیشنهاد کوتاه برای گام بعدی بده."
 )
 
 NATIVE_TOOL_SYSTEM = (
@@ -101,7 +104,8 @@ NATIVE_TOOL_SYSTEM = (
     "پوشهٔ کاری را عوض کند یا با «گفتگوی جدید» گفتگویی با آن پوشه بسازد؛ "
     "برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
     "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین.\n"
-    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان."
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
+    "در پایان هر پاسخ، 2 تا 3 پیشنهاد کوتاه برای گام بعدی بده."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -109,7 +113,7 @@ TOOL_NAMES = (
     "search_web", "fetch_url", "get_weather", "read_file", "write_file",
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
-    "list_skills", "write_skill", "set_skill_enabled",
+    "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
 )
 ALT_TOOL_RE = re.compile(
     r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
@@ -121,6 +125,7 @@ ARG_NAME = {
     "open_path": "target", "run_command": "command", "winget_install": "package",
     "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
     "set_skill_enabled": "name",
+    "save_user_info": "text",
 }
 
 WEB_TOOL_SYSTEM = (
@@ -164,6 +169,7 @@ TOOL_LABELS = {
     "list_skills": "دیدن یا جست‌وجوی مهارت‌ها",
     "write_skill": "ساختن یا ویرایش مهارت",
     "set_skill_enabled": "فعال یا غیرفعال کردن مهارت",
+    "save_user_info": "ذخیرهٔ اطلاعات کاربر",
 }
 
 # Skill tools work on the app's own skills folder, not the working folder.
@@ -184,7 +190,7 @@ MAX_WRITE_CHARS = 2000000
 # Files the model must never read or change (API keys, chat history, settings).
 BLOCKED_FILES = tuple(
     os.path.normcase(os.path.realpath(p))
-    for p in (CONFIG_PATH, HISTORY_PATH, CONVERSATIONS_PATH, SKILLS_CONFIG_PATH)
+    for p in (CONFIG_PATH, HISTORY_PATH, CONVERSATIONS_PATH, SKILLS_CONFIG_PATH, USER_INFO_PATH)
 )
 WRITE_TOOLS = ("write_file", "edit_file")
 BACKUP_DIR_NAME = ".editor_backups"
@@ -651,6 +657,12 @@ _ONLINE_TOOL_DEFS = {
         },
         ["name", "enabled"],
     ),
+    "save_user_info": (
+        "Save information about the user (name, preferences, facts) so it is remembered "
+        "in future conversations. Replaces the previously saved user information.",
+        {"text": "User information text to save."},
+        ["text"],
+    ),
     "search_web": (
         "Search the web and return a list of results.",
         {"query": "Search words."},
@@ -682,7 +694,7 @@ def build_online_tool_specs(use_file=False, use_web=False):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
-                "list_skills", "write_skill", "set_skill_enabled",
+                "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
             )
         )
     if use_web:
@@ -2812,6 +2824,20 @@ def active_skills_text():
     return "\n\n".join(parts)
 
 
+def load_user_info():
+    try:
+        with open(USER_INFO_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def save_user_info(text):
+    with open(USER_INFO_PATH, "w", encoding="utf-8") as f:
+        f.write(str(text or ""))
+    return True
+
+
 def valid_skill_name(name):
     """Return a safe skill name, or None when the name is not allowed."""
     raw = str(name or "").strip()
@@ -3729,6 +3755,7 @@ class EditorApp:
             label="تنظیمات AI آنلاین", command=self.open_online_settings
         )
         self.main_menu.add_command(label="مهارت‌ها", command=self.open_skills_dialog)
+        self.main_menu.add_command(label="اطلاعات کاربر", command=self.open_user_info_dialog)
         self.main_menu.add_command(
             label="بازگرداندن آخرین تغییر", command=self.on_restore_last_change
         )
@@ -4426,7 +4453,12 @@ class EditorApp:
 
     def _on_chat_canvas_configure(self, event):
         self._chat_width = event.width
-        self.chat_canvas.itemconfigure(self._chat_window, width=event.width)
+        # Center the chat column with a max width, like a focused reading column.
+        max_width = 760
+        width = min(event.width, max_width)
+        x = max(0, (event.width - width) // 2)
+        self.chat_canvas.coords(self._chat_window, x, 0)
+        self.chat_canvas.itemconfigure(self._chat_window, width=width)
         self._set_chat_wrap()
 
     def _on_chat_inner_configure(self, event):
@@ -4771,6 +4803,44 @@ class EditorApp:
         tk.Button(
             body, text="بستن", font=("Tahoma", 10), command=dlg.destroy
         ).pack(anchor="e", pady=(10, 0), ipadx=8)
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + 30
+        dlg.geometry("+%d+%d" % (x, y))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    def open_user_info_dialog(self):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("اطلاعات کاربر")
+        dlg.configure(bg="#f0f0f0")
+        dlg.resizable(True, True)
+        dlg.transient(self.root)
+
+        body = tk.Frame(dlg, bg="#f0f0f0", padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body,
+            text="اطلاعاتی دربارهٔ شما که در پاسخ‌ها در نظر گرفته می‌شود",
+            bg="#f0f0f0",
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+        ).pack(fill="x", pady=(0, 6))
+
+        text = tk.Text(body, height=8, font=("Tahoma", 10), wrap="word")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", load_user_info())
+
+        def save():
+            save_user_info(text.get("1.0", "end-1c"))
+            messagebox.showinfo("ذخیره شد", "اطلاعات کاربر ذخیره شد.", parent=dlg)
+            dlg.destroy()
+
+        btns = tk.Frame(body, bg="#f0f0f0")
+        btns.pack(fill="x", pady=(8, 0))
+        tk.Button(btns, text="ذخیره", font=("Tahoma", 10), command=save).pack(side="right", padx=(6, 0), ipadx=8)
+        tk.Button(btns, text="بستن", font=("Tahoma", 10), command=dlg.destroy).pack(side="right", ipadx=8)
 
         dlg.update_idletasks()
         x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
@@ -5994,6 +6064,9 @@ class EditorApp:
         elif tool in SKILL_TOOLS:
             chat_role = "مهارت"
             target = str(call.get("name") or call.get("query") or "").strip() or "همهٔ مهارت‌ها"
+        elif tool == "save_user_info":
+            chat_role = "فایل"
+            target = "user_info.txt"
         elif tool in WEB_LABELS:
             chat_role = "وب"
         else:
@@ -6009,7 +6082,7 @@ class EditorApp:
         elif tool in WEB_LABELS and not self._ensure_access("web", cancel):
             ok = False
             result = "[خطا: دسترسی به وب داده نشد.]"
-        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and not self._ensure_access("file", cancel):
+        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and tool != "save_user_info" and not self._ensure_access("file", cancel):
             ok = False
             result = "[خطا: دسترسی به فایل‌ها داده نشد.]"
         elif tool == "list_installed_apps":
@@ -6068,6 +6141,19 @@ class EditorApp:
                     result = "[خطا: مهارت تغییر نکرد؛ کاربر اجازه نداد.]"
             else:
                 ok, result = execute_skill_tool(call)
+        elif tool == "save_user_info":
+            text = str(call.get("text") or "").strip()
+            if not text:
+                ok, result = False, "[خطا: متن اطلاعات کاربر خالی است.]"
+            elif not self._ask_approval(tool, "user_info.txt", call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: اطلاعات کاربر ذخیره نشد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: اطلاعات کاربر ذخیره نشد؛ کاربر اجازه نداد.]"
+            else:
+                save_user_info(text)
+                ok, result = True, "[انجام شد: اطلاعات کاربر ذخیره شد.]"
         elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
@@ -6222,11 +6308,17 @@ class EditorApp:
         return strip_tool_blocks(answer) if use_tools else answer
 
     def _system_with_skills(self, system):
-        """Add the text of enabled skills to the system prompt."""
+        """Add the text of enabled skills and saved user info to the system prompt."""
+        parts = []
+        if system:
+            parts.append(system)
+        user_info = load_user_info()
+        if user_info:
+            parts.append("### اطلاعات کاربر\n" + user_info)
         skills_text = active_skills_text()
-        if not skills_text:
-            return system
-        return (system + "\n\n" + skills_text) if system else skills_text
+        if skills_text:
+            parts.append(skills_text)
+        return "\n\n".join(parts)
 
     def _working_folder_prompt(self):
         """Tell the model which folder file tools can use right now."""

@@ -8,3 +8,4 @@ tools/chat_history.json
 tools/conversations.json
 tools/command_log.jsonl
 tools/skills_config.json
+tools/user_info.txt
