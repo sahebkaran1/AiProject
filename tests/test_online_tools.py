@@ -158,7 +158,7 @@ class ToolSpecTests(unittest.TestCase):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
-                "list_skills", "write_skill", "set_skill_enabled",
+                "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
             ],
         )
 
@@ -168,7 +168,7 @@ class ToolSpecTests(unittest.TestCase):
 
     def test_all_specs(self):
         specs = editor.build_online_tool_specs(True, True)
-        self.assertEqual(len(specs), 16)
+        self.assertEqual(len(specs), 17)
         for spec in specs:
             self.assertEqual(spec["type"], "function")
             fn = spec["function"]
@@ -191,7 +191,7 @@ class ToolSpecTests(unittest.TestCase):
         self.assertEqual(
             self.names(both)[0], "ask_user"
         )
-        self.assertEqual(len(both), 17)
+        self.assertEqual(len(both), 18)
 
     def test_parse_tool_arguments(self):
         self.assertEqual(editor._parse_tool_arguments({"path": "a"}), {"path": "a"})
@@ -331,6 +331,29 @@ class StreamingTests(OnlineTestCase):
         )
         self.server.reply_sse(payload)
         self.assertEqual(self.chat(), "ok")
+
+    def test_image_message_is_sent_as_content_parts(self):
+        self.server.reply_sse(text_sse(["عکس را دیدم"]))
+        data_url = "data:image/png;base64,QUJD"
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "این عکس را تحلیل کن", "_image": data_url},
+        ]
+        answer = editor.chat_online_messages(
+            self.server.provider(), "mock-model", messages, self.cancel
+        )
+        self.assertEqual(answer, "عکس را دیدم")
+        sent = self.server.requests[0]["body"]["messages"][-1]
+        self.assertEqual(
+            sent["content"],
+            [
+                {"type": "text", "text": "این عکس را تحلیل کن"},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        )
+        self.assertNotIn("_image", sent)
+        # The caller's message list is left unchanged.
+        self.assertIn("_image", messages[-1])
 
 
 class NativeToolStreamTests(OnlineTestCase):
@@ -733,6 +756,35 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(tool_msg["role"], "tool")
         self.assertEqual(tool_msg["content"], "نتیجه: ask_user")
 
+    def test_image_survives_native_tool_round_trip(self):
+        app, fake = make_app(False, False)
+        data_url = "data:image/jpeg;base64,QUJD"
+        self.server.reply_sse(
+            tool_sse(
+                [{"index": 0, "id": "a1", "function": {"name": "ask_user", "arguments": '{"question":"کدام بخش؟"}'}}]
+            )
+        )
+        self.server.reply_sse(text_sse(["تمام شد"]))
+        answer = app._answer_with_tools(
+            "این عکس را تحلیل کن", "SYS", "mock-model", self.server.provider(),
+            self.cancel, history=[], image={"data_url": data_url, "name": "x.jpg"},
+        )
+        self.assertEqual(answer, "تمام شد")
+        self.assertEqual(len(self.server.requests), 2)
+        for request in self.server.requests:
+            messages = request["body"]["messages"]
+            user_message = [m for m in messages if m["role"] == "user"][0]
+            self.assertEqual(
+                user_message["content"][0],
+                {"type": "text", "text": "این عکس را تحلیل کن"},
+            )
+            self.assertEqual(
+                user_message["content"][1]["image_url"]["url"], data_url
+            )
+            self.assertNotIn("_image", user_message)
+        sys_msg = self.server.requests[0]["body"]["messages"][0]["content"]
+        self.assertIn("تصویر پیوست‌شده", sys_msg)
+
     def test_native_tool_round_trip(self):
         app, fake = make_app(True, False)
         fake.tool_results["read_file"] = "محتوای فایل: سلام"
@@ -759,7 +811,7 @@ class ToolLoopTests(OnlineTestCase):
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
-                "list_skills", "write_skill", "set_skill_enabled",
+                "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
             ],
         )
         sys_msg = first_body["messages"][0]

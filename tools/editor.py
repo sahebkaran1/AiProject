@@ -6,6 +6,7 @@ Simple questions get a direct answer in one request.
 Only questions that need analysis are split into steps and run one by one.
 """
 
+import base64
 import datetime
 import difflib
 import html as html_lib
@@ -15,11 +16,13 @@ import os
 import re
 import shutil
 import ssl
+import struct
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import zlib
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -37,6 +40,7 @@ CONVERSATIONS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c
 COMMAND_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "command_log.jsonl")
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
+USER_INFO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_info.txt")
 ONLINE_TIMEOUT = 45
 ONLINE_FREE_TIMEOUT = 12
 ONLINE_TOTAL_TIMEOUT = 100
@@ -47,12 +51,12 @@ PREFERRED_MODELS = (
     "llama3.2:3b",
 )
 
-DIRECT_SYSTEM = "شما یک دستیار فارسی هستید. به پیام کاربر مستقیم و کامل جواب بده."
+DIRECT_SYSTEM = "شما یک دستیار فارسی هستید. به پیام کاربر مستقیم و کامل جواب بده.\nدر پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 PLAN_SYSTEM = (
     "شما یک برنامه‌ریز هستید که کارهای پیچیده را به مراحل کوچک تقسیم می‌کند. "
     "فقط مراحل را بنویس، توضیح اضافی نده."
 )
-STEP_SYSTEM = "شما یک دستیار فارسی هستید که هر مرحله را اجرا می‌کند. فقط نتیجه این مرحله را بنویس."
+STEP_SYSTEM = "شما یک دستیار فارسی هستید که هر مرحله را اجرا می‌کند. فقط نتیجه این مرحله را بنویس.\nدر پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 
 FILE_TOOL_SYSTEM = (
     "شما به فایل‌های سیستم دسترسی دارید. "
@@ -66,9 +70,10 @@ FILE_TOOL_SYSTEM = (
     "winget_install (package و source و timeout)، "
     "winget_uninstall (package و timeout)، "
     "list_skills (query)، write_skill (name و content و enabled)، "
-    "set_skill_enabled (name و enabled)، ask_user (question). هر بار فقط یک ابزار را صدا بزن. "
+    "set_skill_enabled (name و enabled)، ask_user (question)، save_user_info (text). هر بار فقط یک ابزار را صدا بزن. "
     "برای جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای مهارت استفاده کن؛ "
     "پوشهٔ skills همیشه با این ابزارها در دسترس است. "
+    "برای ذخیرهٔ اطلاعات کاربر (نام، ترجیحات، واقعیت‌ها) از save_user_info استفاده کن. "
     "دستور run_command و ابزارهای winget فقط بعد از تأیید کاربر اجرا می‌شوند و خروجی آن‌ها محدود است. "
     "در ابزارهای winget، شناسهٔ دقیق بستهٔ winget را بده (مثل Google.Chrome). "
     "بعد از دیدن نتیجه ابزار، ادامه کار را انجام بده یا جواب نهایی را بنویس. "
@@ -79,7 +84,9 @@ FILE_TOOL_SYSTEM = (
     "یا با «گفتگوی جدید» گفتگویی با آن پوشه بسازد؛ برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
     "اما اگر پوشهٔ کاری فعلی همان پوشه است (مثلاً دسکتاپ)، با ابزار list_dir محتویات آن را ببین. "
     "فایل‌های تنظیمات و تاریخچه قابل خواندن یا تغییر نیستند. "
-    "اگر کاربر کار روی فایل نخواست، فقط جواب بده."
+    "اگر کاربر کار روی فایل نخواست، فقط جواب بده.\n"
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
+    "در پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 )
 
 NATIVE_TOOL_SYSTEM = (
@@ -99,7 +106,9 @@ NATIVE_TOOL_SYSTEM = (
     "مسیر بیرون را امتحان نکن؛ بگو دسترسی نداری و از او بخواه با دکمهٔ «تغییر پوشه» "
     "پوشهٔ کاری را عوض کند یا با «گفتگوی جدید» گفتگویی با آن پوشه بسازد؛ "
     "برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
-    "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین."
+    "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین.\n"
+    "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
+    "در پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 )
 
 TOOL_BLOCK_RE = re.compile(r"\[\[(FILE|WEB)_TOOL\]\](.*?)\[\[/\1_TOOL\]\]", re.S)
@@ -107,7 +116,7 @@ TOOL_NAMES = (
     "search_web", "fetch_url", "get_weather", "read_file", "write_file",
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
-    "list_skills", "write_skill", "set_skill_enabled", "ask_user",
+    "list_skills", "write_skill", "set_skill_enabled", "ask_user", "save_user_info",
 )
 ALT_TOOL_RE = re.compile(
     r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
@@ -119,6 +128,7 @@ ARG_NAME = {
     "open_path": "target", "run_command": "command", "winget_install": "package",
     "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
     "set_skill_enabled": "name", "ask_user": "question",
+    "save_user_info": "text",
 }
 
 WEB_TOOL_SYSTEM = (
@@ -179,6 +189,7 @@ TOOL_LABELS = {
     "write_skill": "ساختن یا ویرایش مهارت",
     "set_skill_enabled": "فعال یا غیرفعال کردن مهارت",
     "ask_user": "پرسیدن سؤال از کاربر",
+    "save_user_info": "ذخیرهٔ اطلاعات کاربر",
 }
 
 # Tool that only asks the user something; always available, no file/web access needed.
@@ -202,25 +213,40 @@ MAX_WRITE_CHARS = 2000000
 # Files the model must never read or change (API keys, chat history, settings).
 BLOCKED_FILES = tuple(
     os.path.normcase(os.path.realpath(p))
-    for p in (CONFIG_PATH, HISTORY_PATH, CONVERSATIONS_PATH, SKILLS_CONFIG_PATH)
+    for p in (CONFIG_PATH, HISTORY_PATH, CONVERSATIONS_PATH, SKILLS_CONFIG_PATH, USER_INFO_PATH)
 )
 WRITE_TOOLS = ("write_file", "edit_file")
 BACKUP_DIR_NAME = ".editor_backups"
 BACKUP_INDEX_NAME = "index.json"
 
+# Shared UI palette: cool slate surfaces, indigo primary, cyan image accent.
+UI_BG = "#f8fafc"
+UI_SURFACE = "#ffffff"
+UI_BORDER = "#e2e8f0"
+UI_TEXT = "#0f172a"
+UI_MUTED = "#64748b"
+UI_ACCENT = "#4f46e5"
+UI_ACCENT_HOVER = "#4338ca"
+UI_ACCENT_SOFT = "#eef2ff"
+UI_CYAN = "#0e7490"
+UI_CYAN_DARK = "#155e75"
+UI_CYAN_SOFT = "#ecfeff"
+UI_CYAN_BORDER = "#0891b2"
+
 # name, bubble bg, header color, body color, kind
 CHAT_ROLE_STYLES = {
-    "شما": ("شما", "#eef2ff", "#4f46e5", "#1e1b4b", "user"),
-    "مدل": ("دستیار", "#ffffff", "#059669", "#111827", "model"),
-    "فایل": ("فایل", "#f8fafc", "#475569", "#475569", "tool"),
-    "وب": ("وب", "#f8fafc", "#b45309", "#475569", "tool"),
-    "دستور": ("دستور", "#f8fafc", "#7c3aed", "#475569", "tool"),
+    "شما": ("شما", "#eef2ff", "#4338ca", "#1e1b4b", "user"),
+    "مدل": ("دستیار", "#ffffff", "#059669", "#0f172a", "model"),
+    "فایل": ("فایل", "#ffffff", "#475569", "#334155", "tool"),
+    "وب": ("وب", "#ffffff", "#b45309", "#334155", "tool"),
+    "دستور": ("دستور", "#ffffff", "#7c3aed", "#334155", "tool"),
     "پرسش": ("پرسش دستیار", "#fffbeb", "#b45309", "#78350f", "tool"),
-    "سیستم": ("سیستم", "#f8fafc", "#475569", "#475569", "tool"),
-    "اینترنت": ("اینترنت", "#f0fdf4", "#15803d", "#475569", "tool"),
-    "مهارت": ("مهارت", "#faf5ff", "#7c3aed", "#475569", "tool"),
+    "سیستم": ("سیستم", "#ffffff", "#475569", "#334155", "tool"),
+    "اینترنت": ("اینترنت", "#f0fdf4", "#15803d", "#334155", "tool"),
+    "مهارت": ("مهارت", "#faf5ff", "#7c3aed", "#334155", "tool"),
 }
-CHAT_DEFAULT_STYLE = ("ابزار", "#f8fafc", "#475569", "#475569", "tool")
+CHAT_DEFAULT_STYLE = ("ابزار", "#ffffff", "#475569", "#334155", "tool")
+CHAT_CARD_BORDERS = {"user": "#c7d2fe", "model": UI_BORDER, "tool": UI_BORDER}
 
 # ---------- Persian / RTL display helpers ----------
 # Tk 8.6 shapes Persian glyphs on Windows, but a Text/Label paragraph defaults
@@ -300,6 +326,412 @@ def normalize_rtl_widget(widget):
             widget.mark_set("insert", "%d.1" % lno)
     except Exception:
         pass
+
+
+# ---------- image attachments (file picker and clipboard paste) ----------
+IMAGE_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+MAX_IMAGE_BYTES = 12 * 1024 * 1024
+DEFAULT_IMAGE_PROMPT = "این عکس را تحلیل کن و توضیح بده چه چیزی در آن است."
+IMAGE_PROMPT_GUIDE = (
+    "تصویر پیوست‌شده بخشی از پیام کاربر است؛ آن را با دقت ببین و دربارهٔ محتوایش "
+    "به فارسی پاسخ بده. اگر نوشته‌ای در عکس هست، آن را هم بخوان."
+)
+
+
+def image_mime_type(path_or_name):
+    """Return the image MIME type from a file extension, or None."""
+    ext = os.path.splitext(str(path_or_name or ""))[1].lower()
+    return IMAGE_MIME_BY_EXT.get(ext)
+
+
+def image_bytes_to_data_url(data, mime):
+    encoded = base64.b64encode(bytes(data or b"")).decode("ascii")
+    return "data:%s;base64,%s" % (mime, encoded)
+
+
+def _looks_like_image(data, mime):
+    data = bytes(data or b"")
+    if mime == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return data.startswith(b"\xff\xd8")
+    if mime == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if mime == "image/bmp":
+        return data.startswith(b"BM")
+    if mime == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return bool(data)
+
+
+def image_file_to_data_url(path):
+    """Read a local image file and return (data_url, base_name).
+
+    Raises ValueError with a Persian message when the file is missing,
+    unsupported, too large, or does not look like an image.
+    """
+    path = str(path or "").strip().strip('"')
+    if not path or not os.path.isfile(path):
+        raise ValueError("فایل عکس پیدا نشد.")
+    mime = image_mime_type(path)
+    if not mime:
+        raise ValueError(
+            "این فایل عکس نیست؛ فقط png، jpg، webp، gif یا bmp پشتیبانی می‌شود."
+        )
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        raise ValueError("حجم فایل عکس خوانده نشد.")
+    if size <= 0:
+        raise ValueError("فایل عکس خالی است.")
+    if size > MAX_IMAGE_BYTES:
+        raise ValueError(
+            "حجم عکس زیاد است (حداکثر %d مگابایت)." % (MAX_IMAGE_BYTES // (1024 * 1024))
+        )
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        raise ValueError("فایل عکس خوانده نشد: %s" % exc)
+    if not _looks_like_image(data, mime):
+        raise ValueError("محتوای فایل با فرمت عکس سازگار نیست.")
+    return image_bytes_to_data_url(data, mime), os.path.basename(path)
+
+
+def image_data_url_to_base64(data_url):
+    """Strip a data:image/...;base64, prefix and return just the base64 text."""
+    text = str(data_url or "").strip()
+    if text.startswith("data:") and "," in text:
+        return text.split(",", 1)[1].strip()
+    return text
+
+
+def image_data_url_mime(data_url):
+    text = str(data_url or "").strip()
+    m = re.match(r"^data:(image/[\w.+-]+);base64,", text, re.I)
+    return m.group(1).lower() if m else ""
+
+
+def image_attachment_name(image):
+    if isinstance(image, dict):
+        return str(image.get("name") or "image")
+    return "image"
+
+
+def user_text_with_image(text, image):
+    """Text shown/stored for a user message that carries an image."""
+    base = str(text or "").strip()
+    if not image:
+        return base
+    marker = "🖼 عکس پیوست: %s" % image_attachment_name(image)
+    return (base + "\n" + marker) if base else marker
+
+
+# ----- DIB (Windows clipboard image) to PNG, pure Python -----
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _png_chunk(tag, payload):
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    )
+
+
+def _encode_png(width, height, rows, color_type):
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (
+        _PNG_SIGNATURE
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _mask_channel(mask):
+    mask = int(mask or 0)
+    if not mask:
+        return None
+    low = mask & -mask
+    shift = low.bit_length() - 1
+    m = mask >> shift
+    bits = 0
+    while m & 1:
+        bits += 1
+        m >>= 1
+    return shift, bits
+
+
+def _extract_mask(value, mask, info=None):
+    info = info or _mask_channel(mask)
+    if not info:
+        return 0
+    shift, bits = info
+    v = (int(value) & int(mask)) >> shift
+    if bits >= 8:
+        return (v >> (bits - 8)) & 0xFF
+    return (v << (8 - bits)) & 0xFF
+
+
+def dib_to_png_bytes(dib):
+    """Convert an uncompressed Windows CF_DIB image (24/32-bit etc.) to PNG."""
+    data = bytes(dib or b"")
+    if len(data) < 12:
+        raise ValueError("دادهٔ تصویر کلیپ‌بورد معتبر نیست.")
+    hdr_size = struct.unpack_from("<I", data, 0)[0]
+    if hdr_size == 12:
+        if len(data) < 12:
+            raise ValueError("سربرگ تصویر کلیپ‌بورد کامل نیست.")
+        width, height, _planes, bpp = struct.unpack_from("<HHHH", data, 4)
+        compression = 0
+        palette_entry = 3
+        palette_start = 12
+        extra_masks = 0
+        masks = None
+        clr_used = 0
+    elif 40 <= hdr_size <= len(data):
+        width, height, _planes, bpp, compression = struct.unpack_from("<iiHHI", data, 4)
+        palette_entry = 4
+        palette_start = hdr_size
+        extra_masks = 0
+        masks = None
+        clr_used = struct.unpack_from("<I", data, 32)[0] if hdr_size >= 36 else 0
+        if compression in (3, 6):
+            if hdr_size >= 52:
+                masks = struct.unpack_from("<IIII", data, 40)
+            else:
+                need = 16 if compression == 6 else 12
+                if len(data) < hdr_size + need:
+                    raise ValueError("ماسک‌های رنگ تصویر کلیپ‌بورد کامل نیستند.")
+                vals = struct.unpack_from("<" + "I" * (need // 4), data, hdr_size)
+                masks = tuple(vals) + ((0,) if len(vals) == 3 else ())
+                extra_masks = need
+    else:
+        raise ValueError("فرمت تصویر کلیپ‌بورد پشتیبانی نمی‌شود.")
+
+    width = abs(int(width))
+    if width <= 0 or height == 0:
+        raise ValueError("ابعاد تصویر کلیپ‌بورد معتبر نیست.")
+    top_down = height < 0
+    height = abs(int(height))
+    if bpp not in (1, 4, 8, 16, 24, 32):
+        raise ValueError("عمق رنگ تصویر کلیپ‌بورد پشتیبانی نمی‌شود.")
+    if compression not in (0, 3, 6):
+        raise ValueError("نوع فشرده‌سازی تصویر کلیپ‌بورد پشتیبانی نمی‌شود.")
+
+    palette_data_start = palette_start + extra_masks
+    palette_count = 0
+    if bpp <= 8:
+        palette_count = int(clr_used) if clr_used else (1 << bpp)
+        palette_count = max(1, min(palette_count, 256))
+    data_offset = palette_data_start + palette_count * palette_entry
+
+    stride = ((width * bpp + 31) // 32) * 4
+    if len(data) < data_offset + stride * height:
+        raise ValueError("داده‌های پیکسلی تصویر کلیپ‌بورد کامل نیستند.")
+
+    # Default masks for 16-bit RGB (5-5-5) and 32-bit bitfields.
+    if compression in (3, 6):
+        r_mask, g_mask, b_mask, a_mask = masks or (0, 0, 0, 0)
+    elif bpp == 16:
+        r_mask, g_mask, b_mask, a_mask = 0x7C00, 0x03E0, 0x001F, 0
+    elif bpp == 32:
+        r_mask, g_mask, b_mask, a_mask = 0x00FF0000, 0x0000FF00, 0x000000FF, 0
+    else:
+        r_mask = g_mask = b_mask = a_mask = 0
+    r_info = _mask_channel(r_mask)
+    g_info = _mask_channel(g_mask)
+    b_info = _mask_channel(b_mask)
+    a_info = _mask_channel(a_mask)
+
+    rows_rgba = []
+    any_alpha_nonzero = False
+    all_alpha_255 = True
+    alpha_is_meaningful = (bpp == 32 and compression == 0) or (bpp == 32 and compression in (3, 6) and bool(a_mask))
+
+    for y in range(height):
+        row_index = y if top_down else (height - 1 - y)
+        base = data_offset + row_index * stride
+        row = bytearray(width * 4)
+        for x in range(width):
+            if bpp == 32:
+                if compression == 0:
+                    b = data[base + x * 4]
+                    g = data[base + x * 4 + 1]
+                    r = data[base + x * 4 + 2]
+                    a = data[base + x * 4 + 3]
+                else:
+                    val = struct.unpack_from("<I", data, base + x * 4)[0]
+                    r = _extract_mask(val, r_mask, r_info)
+                    g = _extract_mask(val, g_mask, g_info)
+                    b = _extract_mask(val, b_mask, b_info)
+                    a = _extract_mask(val, a_mask, a_info) if a_mask else 255
+                if alpha_is_meaningful:
+                    if a != 0:
+                        any_alpha_nonzero = True
+                    if a != 255:
+                        all_alpha_255 = False
+                else:
+                    a = 255
+            elif bpp == 24:
+                b = data[base + x * 3]
+                g = data[base + x * 3 + 1]
+                r = data[base + x * 3 + 2]
+                a = 255
+            elif bpp == 16:
+                val = struct.unpack_from("<H", data, base + x * 2)[0]
+                r = _extract_mask(val, r_mask, r_info)
+                g = _extract_mask(val, g_mask, g_info)
+                b = _extract_mask(val, b_mask, b_info)
+                a = 255
+            else:
+                bit_index = x * bpp
+                byte_index = base + (bit_index // 8)
+                shift = 8 - bpp - (bit_index % 8)
+                idx = (data[byte_index] >> shift) & ((1 << bpp) - 1)
+                p = palette_data_start + idx * palette_entry
+                if palette_entry == 3:
+                    b, g, r = data[p], data[p + 1], data[p + 2]
+                else:
+                    b, g, r = data[p], data[p + 1], data[p + 2]
+                a = 255
+            q = x * 4
+            row[q] = r
+            row[q + 1] = g
+            row[q + 2] = b
+            row[q + 3] = a
+        rows_rgba.append(row)
+
+    use_alpha = alpha_is_meaningful and any_alpha_nonzero and not all_alpha_255
+    if use_alpha:
+        return _encode_png(width, height, rows_rgba, 6)
+    rows_rgb = []
+    for row in rows_rgba:
+        rgb = bytearray(width * 3)
+        for x in range(width):
+            rgb[x * 3] = row[x * 4]
+            rgb[x * 3 + 1] = row[x * 4 + 1]
+            rgb[x * 3 + 2] = row[x * 4 + 2]
+        rows_rgb.append(rgb)
+    return _encode_png(width, height, rows_rgb, 2)
+
+
+def _read_windows_clipboard_image():
+    """Read an image from the Windows clipboard.
+
+    Returns (raw_bytes, mime, name) or None. Supports CF_DIB (converted to PNG),
+    the registered PNG clipboard format, and an image file copied in Explorer.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = wintypes.HANDLE
+        user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterClipboardFormatW.restype = wintypes.UINT
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = wintypes.LPVOID
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+        kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+
+        if not user32.OpenClipboard(None):
+            return None
+        try:
+            def read_bytes(fmt):
+                if not fmt or not user32.IsClipboardFormatAvailable(fmt):
+                    return None
+                handle = user32.GetClipboardData(fmt)
+                if not handle:
+                    return None
+                size = int(kernel32.GlobalSize(handle) or 0)
+                if size <= 0 or size > MAX_IMAGE_BYTES * 4:
+                    return None
+                ptr = kernel32.GlobalLock(handle)
+                if not ptr:
+                    return None
+                try:
+                    return ctypes.string_at(ptr, size)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+
+            png_fmt = user32.RegisterClipboardFormatW("PNG")
+            raw = read_bytes(png_fmt)
+            if raw and raw.startswith(_PNG_SIGNATURE):
+                return raw, "image/png", "clipboard.png"
+
+            dib = read_bytes(8)  # CF_DIB
+            if dib:
+                try:
+                    return dib_to_png_bytes(dib), "image/png", "clipboard.png"
+                except Exception:
+                    pass
+
+            # An image file copied from Windows Explorer (CF_HDROP).
+            if user32.IsClipboardFormatAvailable(15):
+                hdrop = user32.GetClipboardData(15)
+                if hdrop:
+                    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+                    shell32.DragQueryFileW.argtypes = [
+                        wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT,
+                    ]
+                    shell32.DragQueryFileW.restype = wintypes.UINT
+                    count = int(shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0) or 0)
+                    if count > 0:
+                        length = int(shell32.DragQueryFileW(hdrop, 0, None, 0) or 0)
+                        if length > 0:
+                            buf = ctypes.create_unicode_buffer(length + 1)
+                            shell32.DragQueryFileW(hdrop, 0, buf, length + 1)
+                            path = buf.value
+                            if path and image_mime_type(path):
+                                try:
+                                    data_url, name = image_file_to_data_url(path)
+                                    raw = base64.b64decode(
+                                        image_data_url_to_base64(data_url)
+                                    )
+                                    return raw, image_data_url_mime(data_url), name
+                                except Exception:
+                                    pass
+            return None
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return None
+
+
+def clipboard_image_data_url():
+    """Return {'data_url': ..., 'name': ...} for the clipboard image, or None."""
+    info = _read_windows_clipboard_image()
+    if not info:
+        return None
+    raw, mime, name = info
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise ValueError(
+            "حجم عکس کلیپ‌بورد زیاد است (حداکثر %d مگابایت)."
+            % (MAX_IMAGE_BYTES // (1024 * 1024))
+        )
+    return {"data_url": image_bytes_to_data_url(raw, mime), "name": name or "clipboard.png"}
 
 
 # ---------- cancellable HTTP registry ----------
@@ -769,6 +1201,12 @@ _ONLINE_TOOL_DEFS = {
         },
         ["name", "enabled"],
     ),
+    "save_user_info": (
+        "Save information about the user (name, preferences, facts) so it is remembered "
+        "in future conversations. Replaces the previously saved user information.",
+        {"text": "User information text to save."},
+        ["text"],
+    ),
     "search_web": (
         "Search the web and return a list of results.",
         {"query": "Search words."},
@@ -802,7 +1240,7 @@ def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=Fals
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
-                "list_skills", "write_skill", "set_skill_enabled",
+                "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
             )
         )
     if use_web:
@@ -960,6 +1398,7 @@ def chat_online_messages(online, model, messages, cancel_event, max_tokens=512, 
     model = ((online or {}).get("model") or model or "").strip()
     if not endpoint or not model:
         return "[خطا: آدرس API یا نام مدل آنلاین تنظیم نشده است.]"
+    messages = messages_for_provider(messages, True)
 
     body = {
         "model": model,
@@ -1129,6 +1568,7 @@ def chat_messages(model, messages, cancel_event, max_tokens=512, online=None, on
             tools=tools, tool_calls_out=tool_calls_out,
         )
 
+    messages = messages_for_provider(messages, False)
     body = {
         "model": model,
         "messages": messages,
@@ -3186,6 +3626,20 @@ def active_skills_text():
     return "\n\n".join(parts)
 
 
+def load_user_info():
+    try:
+        with open(USER_INFO_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def save_user_info(text):
+    with open(USER_INFO_PATH, "w", encoding="utf-8") as f:
+        f.write(str(text or ""))
+    return True
+
+
 def valid_skill_name(name):
     """Return a safe skill name, or None when the name is not allowed."""
     raw = str(name or "").strip()
@@ -3424,14 +3878,110 @@ def history_for_model(history):
     return out
 
 
-def build_messages(system, prompt, history=None):
-    """Build a request message list: system + old chat + new user message."""
+def build_messages(system, prompt, history=None, image=None):
+    """Build a request message list: system + old chat + new user message.
+
+    When ``image`` is given (a data URL or an attachment dict), the new user
+    message carries an internal ``_image`` field that messages_for_provider()
+    converts into the right format for the selected backend.
+    """
     messages = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.extend(history or [])
-    messages.append({"role": "user", "content": prompt})
+    user_message = {"role": "user", "content": prompt}
+    data_url = image.get("data_url") if isinstance(image, dict) else image
+    if data_url:
+        user_message["_image"] = str(data_url)
+    messages.append(user_message)
     return messages
+
+
+def messages_for_provider(messages, online):
+    """Adapt internal messages (with optional ``_image``) for the backend.
+
+    Online OpenAI-compatible APIs receive a content parts list with an
+    image_url part; local Ollama receives an ``images`` array of base64 data.
+    Messages without an image are returned unchanged.
+    """
+    out = []
+    changed = False
+    for message in messages or []:
+        if not isinstance(message, dict) or "_image" not in message:
+            out.append(message)
+            continue
+        changed = True
+        base = {k: v for k, v in message.items() if k != "_image"}
+        data_url = str(message.get("_image") or "").strip()
+        if not data_url:
+            out.append(base)
+            continue
+        content = base.get("content")
+        if online:
+            if isinstance(content, list):
+                parts = list(content)
+            else:
+                parts = [{"type": "text", "text": str(content or "")}]
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+            base["content"] = parts
+        else:
+            base["images"] = [image_data_url_to_base64(data_url)]
+        out.append(base)
+    return out if changed else messages
+
+
+SUGGESTIONS_TITLE = "پیشنهادهای بعدی:"
+_SUGGESTION_BULLET_RE = re.compile(
+    r"^\s*(?:[-*•●◦▪▫–—]+|\d+\s*[\.\)\-]|[۰-۹]+\s*[\.\)\-])\s*"
+)
+
+
+def split_suggestions(text):
+    """Split an answer into (body_text, [suggestion, ...]).
+
+    The suggestions section produced by _ensure_suggestions() (or by the
+    model) is detected near the end of the answer.  Bullet and numbering
+    prefixes are removed so each suggestion can be shown as a button.
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = raw.split("\n")
+    title_idx = None
+    for i, line in enumerate(lines):
+        plain = strip_bidi_marks(line).strip().strip("*# ")
+        if "پیشنهادهای بعدی" in plain:
+            title_idx = i
+    if title_idx is None:
+        return raw.strip(), []
+    body = "\n".join(lines[:title_idx]).rstrip()
+    first_line = strip_bidi_marks(lines[title_idx]).strip()
+    m = re.search(r"پیشنهادهای بعدی\s*[:：]?\s*(.*)$", first_line)
+    after_title = m.group(1).strip() if m else ""
+    candidates = []
+    if after_title:
+        candidates.append(after_title)
+    candidates.extend(strip_bidi_marks(line).strip() for line in lines[title_idx + 1:])
+    suggestions = []
+    for line in candidates:
+        line = str(line or "").strip()
+        if not line:
+            continue
+        # Some models put several "- item" suggestions on one line.
+        if line.startswith(("-", "*", "•", "●")) and re.search(r"\s+[-*•●]\s+", line):
+            parts = re.split(r"\s+(?=[-*•●]\s+)", line)
+        else:
+            parts = [line]
+        for part in parts:
+            item = _SUGGESTION_BULLET_RE.sub("", part, count=1).strip()
+            item = item.strip(" \t،,;؛")
+            if not item or "پیشنهادهای بعدی" in item:
+                continue
+            if len(item) > 200:
+                item = item[:200].rstrip() + "…"
+            if item not in suggestions:
+                suggestions.append(item)
+    if not suggestions:
+        return raw.strip(), []
+    return body, suggestions[:5]
 
 
 # ---------- command queue helpers ----------
@@ -3644,6 +4194,10 @@ class EditorApp:
         self._jump_target_id = None
         self._jump_remaining = 0
         self._queue_abort = False
+        self._queue_continue_next = False
+        self._resume_after_stop = False
+        self._pending_image = None
+        self._pending_image_photo = None
         self._self_upgrade = None
         self.online_config = load_online_config()
         self.conversations = load_conversations()
@@ -4035,11 +4589,13 @@ class EditorApp:
         self.status_label = tk.Label(
             top,
             text="آماده",
-            fg="#16a34a",
-            bg="#ffffff",
+            fg="#166534",
+            bg="#dcfce7",
             font=("Tahoma", 9, "bold"),
+            padx=8,
+            pady=2,
         )
-        self.status_label.pack(side="left", padx=(12, 4))
+        self.status_label.pack(side="left", padx=(12, 4), pady=6)
 
         tk.Label(
             top,
@@ -4106,111 +4662,119 @@ class EditorApp:
             label="تنظیمات AI آنلاین", command=self.open_online_settings
         )
         self.main_menu.add_command(label="مهارت‌ها", command=self.open_skills_dialog)
+        self.main_menu.add_command(label="اطلاعات کاربر", command=self.open_user_info_dialog)
         self.main_menu.add_command(
             label="بازگرداندن آخرین تغییر", command=self.on_restore_last_change
         )
-        tk.Frame(self.root, bg="#e5e7eb", height=1).pack(side="top", fill="x")
+        tk.Frame(self.root, bg=UI_BORDER, height=1).pack(side="top", fill="x")
 
         # current-activity strip: shows exactly what the app/model is running now
-        self.activity_bar = tk.Frame(self.root, bg="#f8fafc", height=26)
+        self.activity_bar = tk.Frame(self.root, bg=UI_BG, height=28)
         self.activity_bar.pack(side="top", fill="x")
         self.activity_bar.pack_propagate(False)
         self.activity_label = tk.Label(
             self.activity_bar,
             text="فعالیت فعلی: —",
-            bg="#f8fafc",
-            fg="#9ca3af",
+            bg=UI_BG,
+            fg="#94a3b8",
             font=("Tahoma", 9, "bold"),
             anchor="e",
             padx=12,
         )
         self.activity_label.pack(fill="both", expand=True)
+        tk.Frame(self.root, bg=UI_BORDER, height=1).pack(side="top", fill="x")
 
-        # bottom input area
-        tk.Frame(self.root, bg="#e5e7eb", height=1).pack(side="bottom", fill="x")
-        input_frame = tk.Frame(self.root, height=84, bg="#ffffff")
+        # bottom input area: a white card with the text box on top and controls below.
+        tk.Frame(self.root, bg=UI_BORDER, height=1).pack(side="bottom", fill="x")
+        input_frame = tk.Frame(
+            self.root,
+            height=118,
+            bg=UI_SURFACE,
+            highlightbackground=UI_BORDER,
+            highlightthickness=1,
+        )
         input_frame.pack(side="bottom", fill="x", padx=10, pady=(8, 10))
         input_frame.pack_propagate(False)
+        self.input_frame = input_frame
 
-        self.btn_send = tk.Button(
-            input_frame,
-            text="ارسال",
-            width=12,
-            font=("Tahoma", 10, "bold"),
-            bg="#4f46e5",
-            fg="#ffffff",
-            activebackground="#4338ca",
-            activeforeground="#ffffff",
-            disabledforeground="#c7d2fe",
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            command=self.send_chat,
+        # Pending image preview strip (shown above the input/queue when an image is attached).
+        self.attachment_bar = tk.Frame(
+            self.root,
+            bg=UI_CYAN_SOFT,
+            highlightbackground=UI_CYAN_BORDER,
+            highlightthickness=2,
         )
-        self.btn_send.pack(side="left", fill="y")
-
-        self.btn_stop = tk.Button(
-            input_frame,
-            text="توقف",
-            width=7,
-            font=("Tahoma", 10, "bold"),
-            bg="#fee2e2",
-            fg="#b91c1c",
-            activebackground="#fecaca",
-            activeforeground="#b91c1c",
-            disabledforeground="#fca5a5",
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            state="disabled",
-            command=self.stop,
-        )
-        self.btn_stop.pack(side="left", fill="y", padx=(6, 0))
-
-        tk.Label(
-            input_frame,
-            text="مدل:",
+        self.attachment_thumb = tk.Label(
+            self.attachment_bar,
+            text="عکس",
             bg="#ffffff",
-            fg="#374151",
+            fg=UI_CYAN_DARK,
+            font=("Tahoma", 9, "bold"),
+            padx=8,
+            pady=14,
+            highlightbackground="#a5f3fc",
+            highlightthickness=1,
+        )
+        self.attachment_thumb.pack(side="right", padx=(6, 8), pady=5)
+        attach_text = tk.Frame(self.attachment_bar, bg=UI_CYAN_SOFT)
+        attach_text.pack(side="right", fill="x", expand=True, pady=4)
+        self.attachment_title = tk.Label(
+            attach_text,
+            text=bidi_label("✓ عکس انتخاب شد و آمادهٔ ارسال است"),
+            bg=UI_CYAN_SOFT,
+            fg=UI_CYAN_DARK,
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+            justify="right",
+        )
+        self.attachment_title.pack(fill="x")
+        self.attachment_label = tk.Label(
+            attach_text,
+            text="",
+            bg=UI_CYAN_SOFT,
+            fg="#0e7490",
             font=("Tahoma", 9),
-        ).pack(side="right", padx=(8, 2))
-        self.model_var = tk.StringVar()
-        try:
-            self.model_combo = ttk.Combobox(
-                input_frame,
-                textvariable=self.model_var,
-                state="readonly",
-                width=24,
-                font=("Tahoma", 9),
-                justify="right",
-            )
-        except tk.TclError:
-            self.model_combo = ttk.Combobox(
-                input_frame,
-                textvariable=self.model_var,
-                state="readonly",
-                width=24,
-                font=("Tahoma", 9),
-            )
-        self.model_combo.pack(side="right", padx=(0, 8))
-        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_selected)
+            anchor="e",
+            justify="right",
+        )
+        self.attachment_label.pack(fill="x")
+        self.attachment_remove_btn = tk.Button(
+            self.attachment_bar,
+            text="✕ حذف عکس",
+            command=self.clear_pending_image,
+            font=("Tahoma", 8, "bold"),
+            bg="#ffffff",
+            fg="#b91c1c",
+            activebackground="#fee2e2",
+            activeforeground="#b91c1c",
+            relief="flat",
+            bd=0,
+            padx=9,
+            pady=5,
+            cursor="hand2",
+        )
+        self.attachment_remove_btn.pack(side="left", padx=(6, 8), pady=8)
 
-        input_box_frame = tk.Frame(input_frame)
-        input_box_frame.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        input_top = tk.Frame(input_frame, bg=UI_SURFACE)
+        input_top.pack(side="top", fill="both", expand=True, padx=6, pady=(6, 2))
+        input_box_frame = tk.Frame(input_top, bg=UI_SURFACE)
+        input_box_frame.pack(side="left", fill="both", expand=True)
 
         self.input_text = tk.Text(
             input_box_frame,
-            height=4,
+            height=3,
             font=("Tahoma", 11),
             wrap="word",
             undo=True,
             bg="#ffffff",
-            fg="#111827",
-            relief="solid",
-            bd=1,
-            highlightthickness=0,
+            fg=UI_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=UI_BORDER,
+            highlightcolor=UI_ACCENT,
             padx=8,
-            pady=6,
+            pady=5,
         )
         input_sb = ttk.Scrollbar(
             input_box_frame, orient="vertical", command=self.input_text.yview
@@ -4219,11 +4783,100 @@ class EditorApp:
         input_sb.pack(side="right", fill="y")
         self.input_text.pack(side="left", fill="both", expand=True)
 
+        controls = tk.Frame(input_frame, bg=UI_SURFACE)
+        controls.pack(side="bottom", fill="x", padx=6, pady=(0, 6))
+
+        self.btn_send = tk.Button(
+            controls,
+            text="ارسال",
+            width=11,
+            font=("Tahoma", 9, "bold"),
+            bg=UI_ACCENT,
+            fg="#ffffff",
+            activebackground=UI_ACCENT_HOVER,
+            activeforeground="#ffffff",
+            disabledforeground="#c7d2fe",
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=5,
+            cursor="hand2",
+            command=self.send_chat,
+        )
+        self.btn_send.pack(side="left", padx=(0, 4))
+
+        self.btn_stop = tk.Button(
+            controls,
+            text="توقف",
+            width=7,
+            font=("Tahoma", 9, "bold"),
+            bg="#fee2e2",
+            fg="#b91c1c",
+            activebackground="#fecaca",
+            activeforeground="#b91c1c",
+            disabledforeground="#fca5a5",
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=5,
+            cursor="hand2",
+            state="disabled",
+            command=self.stop,
+        )
+        self.btn_stop.pack(side="left", padx=(0, 4))
+
+        self.btn_image = tk.Button(
+            controls,
+            text="ارسال عکس",
+            width=11,
+            font=("Tahoma", 9, "bold"),
+            bg=UI_CYAN_SOFT,
+            fg=UI_CYAN,
+            activebackground="#cffafe",
+            activeforeground=UI_CYAN,
+            disabledforeground="#a5f3fc",
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=5,
+            cursor="hand2",
+            command=self._choose_image_file,
+        )
+        self.btn_image.pack(side="left")
+
+        tk.Label(
+            controls,
+            text="مدل:",
+            bg=UI_SURFACE,
+            fg="#334155",
+            font=("Tahoma", 9),
+        ).pack(side="right", padx=(8, 2), pady=2)
+        self.model_var = tk.StringVar()
+        try:
+            self.model_combo = ttk.Combobox(
+                controls,
+                textvariable=self.model_var,
+                state="readonly",
+                width=24,
+                font=("Tahoma", 9),
+                justify="right",
+            )
+        except tk.TclError:
+            self.model_combo = ttk.Combobox(
+                controls,
+                textvariable=self.model_var,
+                state="readonly",
+                width=24,
+                font=("Tahoma", 9),
+            )
+        self.model_combo.pack(side="right", padx=(0, 4), pady=2)
+        self.model_combo.bind("<<ComboboxSelected>>", self._on_model_selected)
+
         self.input_text.tag_configure("rtl", justify="right")
         self.input_text.tag_configure("ltr", justify="left")
         self.input_text.tag_add("rtl", "1.0", "end")
         self.input_text.bind("<KeyPress>", self._on_input_key, add="+")
-        self.input_text.bind("<KeyRelease>", self._keep_input_rtl, add="+")
+        # Do not re-apply the rtl tag on every key release; it can scramble typing.
         self.input_text.bind("<Return>", self._on_enter)
         # Paste/Copy/Cut: this Tk build has no Ctrl+V binding, so bind them directly.
         self._last_paste = (0.0, "")
@@ -4232,6 +4885,8 @@ class EditorApp:
             "<Shift-Insert>", "<Control-Insert>",
         ):
             self.input_text.bind(seq, self._on_paste)
+        for seq in ("<Control-Shift-V>", "<Control-Shift-v>", "<Control-Shift-Key-V>"):
+            self.input_text.bind(seq, self._paste_image_from_clipboard)
         self.input_text.bind("<Control-c>", lambda e: self.input_text.event_generate("<<Copy>>"))
         self.input_text.bind("<Control-x>", lambda e: self.input_text.event_generate("<<Cut>>"))
         self.input_text.bind("<Control-a>", self._select_all_input)
@@ -4240,10 +4895,14 @@ class EditorApp:
         self.input_menu.add_command(label="کپی", command=self._copy_input)
         self.input_menu.add_command(label="برش", command=lambda: self._copy_input(True))
         self.input_menu.add_command(label="انتخاب همه", command=self._select_all_input)
+        self.input_menu.add_command(
+            label="چسباندن عکس از کلیپ‌بورد",
+            command=lambda: self._paste_image_from_clipboard(),
+        )
         self.input_text.bind("<Button-3>", self._show_input_menu)
 
         # command queue panel (shown above the input box while it has items)
-        self.queue_frame = tk.Frame(self.root, bg="#f8fafc")
+        self.queue_frame = tk.Frame(self.root, bg=UI_BG)
         self.queue_frame.pack(side="bottom", fill="x")
         self.queue_header = tk.Frame(self.queue_frame, bg="#f8fafc")
         self.queue_title_label = tk.Label(
@@ -4347,8 +5006,8 @@ class EditorApp:
         self.steps_text.tag_configure("ltr", justify="left")
 
         # chat panel
-        self.chat_panel = tk.Frame(self.paned, bg="#ffffff")
-        header = tk.Frame(self.chat_panel, bg="#ffffff")
+        self.chat_panel = tk.Frame(self.paned, bg=UI_BG)
+        header = tk.Frame(self.chat_panel, bg=UI_BG)
         header.pack(side="top", fill="x", padx=14, pady=(6, 4))
         self.new_chat_btn = tk.Button(
             header,
@@ -4395,18 +5054,18 @@ class EditorApp:
         self.folder_label = tk.Label(
             self.chat_panel,
             text="",
-            bg="#ffffff",
-            fg="#6b7280",
+            bg=UI_BG,
+            fg=UI_MUTED,
             font=("Tahoma", 8),
             anchor="e",
             justify="right",
         )
         self.folder_label.pack(side="top", fill="x", padx=14, pady=(0, 4))
 
-        chat_body = tk.Frame(self.chat_panel, bg="#ffffff")
+        chat_body = tk.Frame(self.chat_panel, bg=UI_BG)
         chat_body.pack(side="top", fill="both", expand=True)
         self.chat_canvas = tk.Canvas(
-            chat_body, bg="#ffffff", highlightthickness=0, bd=0
+            chat_body, bg=UI_BG, highlightthickness=0, bd=0
         )
         chat_sb = ttk.Scrollbar(
             chat_body, orient="vertical", command=self.chat_canvas.yview
@@ -4415,7 +5074,7 @@ class EditorApp:
         chat_sb.pack(side="right", fill="y")
         self.chat_canvas.pack(side="left", fill="both", expand=True)
 
-        self._chat_inner = tk.Frame(self.chat_canvas, bg="#ffffff")
+        self._chat_inner = tk.Frame(self.chat_canvas, bg=UI_BG)
         self._chat_window = self.chat_canvas.create_window(
             (0, 0), window=self._chat_inner, anchor="nw"
         )
@@ -4460,9 +5119,11 @@ class EditorApp:
             st = getattr(event, "state", 0)
             ctrl = bool(st & 0x4)
             shift = bool(st & 0x1)
-            if (ctrl and (ks == "v" or kc == 86)) or (
-                (ctrl or shift) and (ks == "insert" or kc == 45)
-            ):
+            if ctrl and (ks == "v" or kc == 86):
+                if shift:
+                    return self._paste_image_from_clipboard(event)
+                return self._on_paste(event)
+            if (ctrl or shift) and (ks == "insert" or kc == 45):
                 return self._on_paste(event)
             if ctrl and (ks == "a" or kc == 65):
                 return self._select_all_input(event)
@@ -4472,8 +5133,8 @@ class EditorApp:
             if ctrl and (ks == "x" or kc == 88):
                 self.input_text.event_generate("<<Cut>>")
                 return "break"
-        self._keep_input_rtl()
-        self.root.after_idle(self._keep_input_rtl)
+        # Keep the rtl tag on the existing text; do not re-apply on every key,
+        # because that can move the insertion point and scramble typing.
 
     def _select_all_input(self, event=None):
         self.input_text.tag_add("sel", "1.0", "end-1c")
@@ -4524,25 +5185,214 @@ class EditorApp:
         self._set_clipboard(strip_bidi_marks(text))
         return "break"
 
-    def _on_paste(self, event=None):
-        if str(self.input_text.cget("state")) != "normal":
+    def _on_paste(self, event=None, force_image=False):
+        if force_image:
+            return self._paste_image_from_clipboard(event)
+        try:
+            state = str(self.input_text.cget("state"))
+        except Exception:
+            state = "normal"
+        if state != "normal":
             return "break"
         try:
             text = self.root.clipboard_get()
         except tk.TclError:
+            text = None
+        if text:
+            now = time.monotonic()
+            last_time, last_text = self._last_paste
+            if text == last_text and now - last_time < 0.2:
+                return "break"
+            self._last_paste = (now, text)
+            if self.input_text.tag_ranges("sel"):
+                self.input_text.delete("sel.first", "sel.last")
+            self.input_text.insert("insert", text)
             return "break"
+        # No text on the clipboard: try pasting an image instead.
+        try:
+            image = clipboard_image_data_url()
+        except Exception:
+            image = None
+        if image:
+            self._set_pending_image(image["data_url"], image["name"])
+        return "break"
+
+    # ----- image attachments (file picker + clipboard paste) -----
+    def _notify_image(self, text):
+        text = strip_bidi_marks(str(text or ""))
         if not text:
+            return
+        try:
+            self._set_activity(text)
+        except Exception:
+            pass
+        try:
+            self.append_chat("سیستم", text)
+        except Exception:
+            pass
+
+    def _choose_image_file(self):
+        try:
+            path = filedialog.askopenfilename(
+                title="انتخاب عکس برای تحلیل",
+                filetypes=[
+                    ("فایل‌های تصویری", "*.png *.jpg *.jpeg *.webp *.gif *.bmp"),
+                    ("همهٔ فایل‌ها", "*.*"),
+                ],
+                parent=self.root,
+            )
+        except Exception as exc:
+            self._notify_image("انتخاب عکس ممکن نشد: %s" % exc)
+            return
+        if path:
+            self.attach_image_file(path)
+
+    def attach_image_file(self, path):
+        """Attach an image file to the next message; returns True on success."""
+        try:
+            data_url, name = image_file_to_data_url(path)
+        except Exception as exc:
+            self._notify_image(str(exc))
+            try:
+                messagebox.showwarning("ارسال عکس", str(exc), parent=self.root)
+            except Exception:
+                pass
+            return False
+        self._set_pending_image(data_url, name)
+        try:
+            self.input_text.focus_set()
+        except Exception:
+            pass
+        return True
+
+    def _set_pending_image(self, data_url, name="image"):
+        self._pending_image = {
+            "data_url": str(data_url),
+            "name": str(name or "image"),
+        }
+        self._show_pending_image()
+
+    def _update_image_button(self, has_image):
+        """Make the image button and input border clearly show attachment state."""
+        btn = getattr(self, "btn_image", None)
+        if btn is not None:
+            try:
+                if has_image:
+                    btn.configure(
+                        text=bidi_label("✓ عکس انتخاب شد"),
+                        width=15,
+                        bg=UI_CYAN_BORDER,
+                        fg="#ffffff",
+                        activebackground=UI_CYAN_DARK,
+                        activeforeground="#ffffff",
+                    )
+                else:
+                    btn.configure(
+                        text="ارسال عکس",
+                        width=11,
+                        bg=UI_CYAN_SOFT,
+                        fg=UI_CYAN,
+                        activebackground="#cffafe",
+                        activeforeground=UI_CYAN,
+                    )
+            except Exception:
+                pass
+        inp = getattr(self, "input_text", None)
+        if inp is not None:
+            try:
+                inp.configure(
+                    highlightbackground=UI_CYAN_BORDER if has_image else UI_BORDER,
+                    highlightcolor=UI_CYAN_BORDER if has_image else UI_ACCENT,
+                )
+            except Exception:
+                pass
+
+    def _image_size_text(self, data_url):
+        try:
+            raw = image_data_url_to_base64(data_url)
+            size = max(0, len(raw) * 3 // 4 - raw[-2:].count("="))
+        except Exception:
+            return ""
+        if size >= 1024 * 1024:
+            return "%.1f مگابایت" % (size / (1024.0 * 1024.0))
+        if size >= 1024:
+            return "%d کیلوبایت" % max(1, int(round(size / 1024.0)))
+        return "%d بایت" % size
+
+    def _show_pending_image(self):
+        image = getattr(self, "_pending_image", None)
+        bar = getattr(self, "attachment_bar", None)
+        label = getattr(self, "attachment_label", None)
+        if image is None or bar is None or label is None:
+            return
+        name = image.get("name") or "image"
+        data_url = image.get("data_url", "")
+        size_text = self._image_size_text(data_url)
+        detail = name
+        if size_text:
+            detail += "  •  " + size_text
+        detail += "  •  همراه پیام بعدی ارسال می‌شود"
+        label.configure(text=bidi_label(detail))
+        thumb = None
+        if data_url.startswith("data:image/png;base64,"):
+            try:
+                photo = tk.PhotoImage(data=image_data_url_to_base64(data_url))
+                w, h = photo.width(), photo.height()
+                if w > 0 and h > 0:
+                    factor = max(1, (max(w, h) + 55) // 56)
+                    if factor > 1:
+                        photo = photo.subsample(factor, factor)
+                    thumb = photo
+            except Exception:
+                thumb = None
+        self._pending_image_photo = thumb
+        thumb_label = getattr(self, "attachment_thumb", None)
+        if thumb_label is not None:
+            if thumb is not None:
+                thumb_label.configure(image=thumb, text="", padx=4, pady=4)
+            else:
+                thumb_label.configure(image="", text="عکس", padx=10, pady=14)
+        try:
+            if not bar.winfo_manager():
+                kwargs = dict(side="bottom", fill="x", padx=10, pady=(0, 4))
+                queue = getattr(self, "queue_frame", None)
+                try:
+                    if queue is not None and queue.winfo_manager():
+                        kwargs["before"] = queue
+                    bar.pack(**kwargs)
+                except Exception:
+                    bar.pack(side="bottom", fill="x", padx=10, pady=(0, 4))
+        except Exception:
+            pass
+        self._update_image_button(True)
+
+    def clear_pending_image(self):
+        self._pending_image = None
+        self._pending_image_photo = None
+        bar = getattr(self, "attachment_bar", None)
+        if bar is not None:
+            try:
+                bar.pack_forget()
+            except Exception:
+                pass
+        self._update_image_button(False)
+
+    def _paste_image_from_clipboard(self, event=None):
+        try:
+            image = clipboard_image_data_url()
+        except Exception as exc:
+            self._notify_image("عکس از کلیپ‌بورد خوانده نشد: %s" % exc)
             return "break"
-        now = time.monotonic()
-        last_time, last_text = self._last_paste
-        if text == last_text and now - last_time < 0.2:
+        if not image:
+            self._notify_image(
+                "در کلیپ‌بورد عکسی پیدا نشد. یک عکس را کپی کنید یا از دکمهٔ «ارسال عکس» استفاده کنید."
+            )
             return "break"
-        self._last_paste = (now, text)
-        if self.input_text.tag_ranges("sel"):
-            self.input_text.delete("sel.first", "sel.last")
-        self.input_text.insert("insert", text)
-        self._keep_input_rtl()
-        self.root.after_idle(self._keep_input_rtl)
+        self._set_pending_image(image["data_url"], image["name"])
+        try:
+            self.input_text.focus_set()
+        except Exception:
+            pass
         return "break"
 
     def _online_config_complete(self):
@@ -4773,8 +5623,13 @@ class EditorApp:
         return "break"
 
     def _set_status(self, text, color):
-        palette = {"#006400": "#16a34a", "#cc7a00": "#d97706", "#cc0000": "#dc2626"}
-        self.status_label.configure(text=bidi_label(text), fg=palette.get(color, color))
+        palette = {
+            "#006400": ("#166534", "#dcfce7"),
+            "#cc7a00": ("#92400e", "#fef3c7"),
+            "#cc0000": ("#b91c1c", "#fee2e2"),
+        }
+        fg, bg = palette.get(color, (color, "#f1f5f9"))
+        self.status_label.configure(text=bidi_label(text), fg=fg, bg=bg)
 
     def _set_activity(self, text="", active=False):
         """Show the exact action currently being executed in the activity strip."""
@@ -4814,8 +5669,13 @@ class EditorApp:
         return "break"
 
     def _on_chat_canvas_configure(self, event):
-        self._chat_width = event.width
-        self.chat_canvas.itemconfigure(self._chat_window, width=event.width)
+        # Center the chat column with a max width, like a focused reading column.
+        max_width = 760
+        width = min(event.width, max_width)
+        self._chat_width = width
+        x = max(0, (event.width - width) // 2)
+        self.chat_canvas.coords(self._chat_window, x, 0)
+        self.chat_canvas.itemconfigure(self._chat_window, width=width)
         self._set_chat_wrap()
 
     def _on_chat_inner_configure(self, event):
@@ -4952,12 +5812,20 @@ class EditorApp:
         # name, bubble bg, header color, body color, kind
         styles = CHAT_ROLE_STYLES
         name, bg, head_fg, body_fg, kind = styles.get(role, CHAT_DEFAULT_STYLE)
-        outer = tk.Frame(self._chat_inner, bg="#ffffff")
+        border = CHAT_CARD_BORDERS.get(kind, UI_BORDER)
+        outer = tk.Frame(self._chat_inner, bg=UI_BG)
         if kind == "user":
-            outer.pack(anchor="e", padx=(40, 8), pady=(6, 2))
+            outer.pack(anchor="e", padx=(40, 8), pady=(6, 3))
         else:
-            outer.pack(fill="x", padx=(8, 12), pady=(6, 2))
-        card = tk.Frame(outer, bg=bg, padx=12, pady=8)
+            outer.pack(fill="x", padx=(8, 12), pady=(6, 3))
+        card = tk.Frame(
+            outer,
+            bg=bg,
+            padx=12,
+            pady=8,
+            highlightbackground=border,
+            highlightthickness=1,
+        )
         if kind == "user":
             card.pack(side="right")
         else:
@@ -4992,7 +5860,11 @@ class EditorApp:
         )
         body.tag_configure("rtl", justify="right")
         body.tag_configure("ltr", justify="left")
-        fill_bidi_text(body, text)
+        if kind == "model":
+            body_text, suggestions = split_suggestions(text)
+        else:
+            body_text, suggestions = text, []
+        fill_bidi_text(body, body_text)
         body.configure(state="disabled")
         body.pack(fill="x", pady=(2, 0))
         body.bind("<Control-c>", lambda e, b=body: self._copy_chat_text(b))
@@ -5000,14 +5872,75 @@ class EditorApp:
             "<Control-a>",
             lambda e, b=body: self._select_all_chat(b),
         )
-        handle = {"body": body, "kind": kind, "text": text}
+        handle = {
+            "body": body,
+            "kind": kind,
+            "text": body_text,
+            "full_text": text,
+            "card": card,
+            "bg": bg,
+            "suggestions": [],
+            "suggestions_frame": None,
+        }
         self._chat_wrap_labels.append(handle)
         for widget in (outer, card, head, body):
             self._bind_chat_wheel(widget)
             widget.bind("<Button-3>", lambda e, b=body: self._show_chat_menu(b, e))
+        if suggestions:
+            self._set_chat_suggestions(handle, suggestions)
         self._fit_chat_bubble(handle)
         self._scroll_chat_to_end()
         return handle
+
+    def _set_chat_suggestions(self, handle, suggestions):
+        """(Re)draw clickable suggestion buttons under a chat bubble."""
+        suggestions = list(suggestions or [])
+        if handle.get("suggestions") == suggestions and (
+            not suggestions or handle.get("suggestions_frame") is not None
+        ):
+            return
+        old = handle.get("suggestions_frame")
+        if old is not None:
+            try:
+                old.destroy()
+            except Exception:
+                pass
+        handle["suggestions_frame"] = None
+        handle["suggestions"] = suggestions
+        if not suggestions:
+            return
+        card = handle.get("card")
+        if card is None:
+            return
+        bg = handle.get("bg", UI_SURFACE)
+        frame = tk.Frame(card, bg=bg)
+        frame.pack(fill="x", pady=(8, 0))
+        wrap = max(160, int(getattr(self, "_chat_width", 600) or 600) - 110)
+        for suggestion in suggestions:
+            btn = tk.Button(
+                frame,
+                text=bidi_label(suggestion),
+                font=("Tahoma", 9),
+                bg="#f5f3ff",
+                fg="#4338ca",
+                activebackground="#e0e7ff",
+                activeforeground="#312e81",
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground="#c7d2fe",
+                highlightcolor="#818cf8",
+                padx=12,
+                pady=6,
+                cursor="hand2",
+                anchor="e",
+                justify="right",
+                wraplength=wrap,
+                command=lambda s=suggestion: self.submit_suggestion(s),
+            )
+            btn.pack(fill="x", pady=2)
+            self._bind_chat_wheel(btn)
+        handle["suggestions_frame"] = frame
 
     def _scroll_chat_to_end(self):
         self.chat_canvas.update_idletasks()
@@ -5016,18 +5949,41 @@ class EditorApp:
 
     def update_stream_chat(self, handle, text):
         """Replace the text of a streaming chat bubble."""
-        handle["text"] = text
+        handle["full_text"] = text
+        if handle.get("kind") == "model":
+            body_text, suggestions = split_suggestions(text)
+        else:
+            body_text, suggestions = text, []
+        handle["text"] = body_text
         body = handle["body"]
         body.configure(state="normal")
         body.delete("1.0", "end")
-        fill_bidi_text(body, text)
+        fill_bidi_text(body, body_text)
         body.configure(state="disabled")
+        if handle.get("kind") == "model":
+            self._set_chat_suggestions(handle, suggestions)
         self._fit_chat_bubble(handle)
         self._scroll_chat_to_end()
 
     def finish_stream_chat(self, handle, text):
         """Set the final text of a streaming chat bubble."""
         self.update_stream_chat(handle, text)
+
+    def submit_suggestion(self, text):
+        """Run a clicked suggestion button as if the user had sent it."""
+        message = strip_bidi_marks(str(text or "")).strip()
+        if not message:
+            return False
+        self._queue_ensure()
+        if getattr(self, "busy", False):
+            self._queue_add_command(message)
+            return True
+        if is_continue_command(message):
+            return bool(self._continue_work(message))
+        if requests_internet(message) and not self._internet_allowed():
+            self._reply_without_internet(message)
+            return False
+        return bool(self._start_new_queue_run(message))
 
     def _stream_writer(self, role="مدل"):
         """Return (on_piece, close) callbacks that draw one streaming bubble."""
@@ -5185,6 +6141,44 @@ class EditorApp:
         tk.Button(
             body, text="بستن", font=("Tahoma", 10), command=dlg.destroy
         ).pack(anchor="e", pady=(10, 0), ipadx=8)
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + 30
+        dlg.geometry("+%d+%d" % (x, y))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    def open_user_info_dialog(self):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("اطلاعات کاربر")
+        dlg.configure(bg="#f0f0f0")
+        dlg.resizable(True, True)
+        dlg.transient(self.root)
+
+        body = tk.Frame(dlg, bg="#f0f0f0", padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body,
+            text="اطلاعاتی دربارهٔ شما که در پاسخ‌ها در نظر گرفته می‌شود",
+            bg="#f0f0f0",
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+        ).pack(fill="x", pady=(0, 6))
+
+        text = tk.Text(body, height=8, font=("Tahoma", 10), wrap="word")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", load_user_info())
+
+        def save():
+            save_user_info(text.get("1.0", "end-1c"))
+            messagebox.showinfo("ذخیره شد", "اطلاعات کاربر ذخیره شد.", parent=dlg)
+            dlg.destroy()
+
+        btns = tk.Frame(body, bg="#f0f0f0")
+        btns.pack(fill="x", pady=(8, 0))
+        tk.Button(btns, text="ذخیره", font=("Tahoma", 10), command=save).pack(side="right", padx=(6, 0), ipadx=8)
+        tk.Button(btns, text="بستن", font=("Tahoma", 10), command=dlg.destroy).pack(side="right", ipadx=8)
 
         dlg.update_idletasks()
         x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
@@ -5531,8 +6525,28 @@ class EditorApp:
     # ----- actions -----
     def send_chat(self):
         self._queue_ensure()
+        pending_image = getattr(self, "_pending_image", None)
         msg = strip_bidi_marks(self.input_text.get("1.0", "end-1c")).strip()
-        if not msg:
+        if not msg and not pending_image:
+            return
+        if pending_image:
+            # An attached image is sent as-is, even if the text is empty.
+            self.clear_pending_image()
+            if not msg:
+                msg = DEFAULT_IMAGE_PROMPT
+            if self.busy:
+                self._queue_add_command(msg, image=pending_image)
+                self.input_text.delete("1.0", "end")
+                self._keep_input_rtl()
+                self.input_text.focus_set()
+                return
+            if requests_internet(msg) and not self._internet_allowed():
+                self.input_text.delete("1.0", "end")
+                self._keep_input_rtl()
+                self._reply_without_internet(msg)
+                return
+            self.input_text.delete("1.0", "end")
+            self._start_new_queue_run(msg, image=pending_image)
             return
         jump = parse_jump_command(msg)
         if jump is not None:
@@ -5549,6 +6563,17 @@ class EditorApp:
             self._handle_queue_edit_command(action, number, new_text)
             return
         if self.busy:
+            if is_continue_command(msg) and (
+                getattr(self, "_queue_abort", False) or self.cancel_event.is_set()
+            ):
+                # The user pressed Stop and is already asking to continue:
+                # remember it and resume as soon as the stopped task finishes.
+                self.input_text.delete("1.0", "end")
+                self._keep_input_rtl()
+                self._resume_after_stop = True
+                self._set_status("پس از توقف، ادامه داده می‌شود...", "#cc7a00")
+                self._set_activity("پس از توقف، ادامه داده می‌شود...", True)
+                return
             self._queue_add_command(msg)
             self.input_text.delete("1.0", "end")
             self._keep_input_rtl()
@@ -5557,15 +6582,7 @@ class EditorApp:
         if is_continue_command(msg):
             self.input_text.delete("1.0", "end")
             self._keep_input_rtl()
-            if self._queue_has_pending():
-                self.resume_queue()
-                return
-            if self._queue_items:
-                self._queue_continue_next = True
-                if not self._handle_queue_jump(len(self._queue_items), 1):
-                    self._queue_continue_next = False
-                return
-            self._start_new_queue_run(msg)
+            self._continue_work(msg)
             return
         intent = self._access_intent(msg)
         if intent is not None:
@@ -5579,6 +6596,20 @@ class EditorApp:
             return
         self.input_text.delete("1.0", "end")
         self._start_new_queue_run(msg)
+
+    def _continue_work(self, text="ادامه بده"):
+        """Resume pending queue items, or rerun the last item with a hint."""
+        self._queue_ensure()
+        if self._queue_has_pending():
+            self.resume_queue()
+            return bool(getattr(self, "busy", False))
+        if self._queue_items:
+            self._queue_continue_next = True
+            if not self._handle_queue_jump(len(self._queue_items), 1):
+                self._queue_continue_next = False
+                return False
+            return True
+        return self._start_new_queue_run(text)
 
     # ----- access and queue command helpers -----
     def _internet_allowed(self):
@@ -5686,19 +6717,21 @@ class EditorApp:
                 return i
         return None
 
-    def _queue_add(self, text):
+    def _queue_add(self, text, image=None):
         self._queue_ensure()
         item = {
             "id": self._queue_next_id,
             "text": str(text or "").strip(),
             "status": "pending",
         }
+        if image:
+            item["image"] = image
         self._queue_next_id += 1
         self._queue_items.append(item)
         return len(self._queue_items) - 1
 
-    def _queue_add_command(self, text):
-        idx = self._queue_add(text)
+    def _queue_add_command(self, text, image=None):
+        idx = self._queue_add(text, image=image)
         self._refresh_queue_ui()
         return idx
 
@@ -5831,9 +6864,12 @@ class EditorApp:
                 font=("Tahoma", 8, "bold"),
             )
             status_lbl.pack(side="left", padx=(6, 4), pady=2)
+            preview_text = command_preview(item.get("text", ""), 110)
+            if item.get("image"):
+                preview_text = "🖼 " + preview_text
             text_lbl = tk.Label(
                 row,
-                text=bidi_label(command_preview(item.get("text", ""), 110)),
+                text=bidi_label(preview_text),
                 bg=bg,
                 fg=fg,
                 font=("Tahoma", 9),
@@ -6134,7 +7170,7 @@ class EditorApp:
         except Exception:
             pass
 
-    def _start_new_queue_run(self, text):
+    def _start_new_queue_run(self, text, image=None):
         self._queue_ensure()
         backend = self._resolve_task_backend()
         if backend is None:
@@ -6147,7 +7183,8 @@ class EditorApp:
         self._jump_remaining = 0
         self._queue_abort = False
         self._queue_continue_next = False
-        self._queue_add(text)
+        self._resume_after_stop = False
+        self._queue_add(text, image=image)
         self._refresh_queue_ui()
         return self._launch_queue_item(0, backend)
 
@@ -6182,8 +7219,11 @@ class EditorApp:
                 continue
             if requests_internet(item.get("text", "")) and not self._internet_allowed():
                 # Internet is off: answer plainly instead of pretending or asking.
-                self.append_chat("شما", item.get("text", ""))
-                self._add_history("user", item.get("text", ""))
+                denied_text = user_text_with_image(
+                    item.get("text", ""), item.get("image")
+                )
+                self.append_chat("شما", denied_text)
+                self._add_history("user", denied_text)
                 self._add_history("assistant", INTERNET_DENIED_REPLY)
                 self.append_chat("مدل", INTERNET_DENIED_REPLY)
                 item["status"] = "done"
@@ -6215,28 +7255,31 @@ class EditorApp:
             return False
         model, online = backend
         text = item["text"]
+        image = item.get("image")
+        display_text = user_text_with_image(text, image)
         continue_prompt = bool(getattr(self, "_queue_continue_next", False)) or is_continue_command(text)
         self._queue_continue_next = False
         prompt_text = (text + "\n\n" + CONTINUE_HINT) if continue_prompt else text
         history = history_for_model(self.history)
-        self._add_history("user", text)
-        self.append_chat("شما", text)
+        self._add_history("user", display_text)
+        self.append_chat("شما", display_text)
         self._queue_current = index
         self._queue_abort = False
+        self._resume_after_stop = False
         self._self_upgrade = None
         item["status"] = "running"
         self.cancel_event = threading.Event()
         self._apply_busy_ui(True)
         self._set_status("در حال تحلیل درخواست...", "#cc7a00")
         self._set_activity(
-            "فرمان %d: %s" % (index + 1, command_preview(text, 80)), True
+            "فرمان %d: %s" % (index + 1, command_preview(display_text, 80)), True
         )
         self._refresh_queue_ui()
         worker = threading.Thread(
             target=self._run_task,
             args=(
                 prompt_text, model, online, self.cancel_event, history,
-                self._file_access_on(), self._internet_allowed(),
+                self._file_access_on(), self._internet_allowed(), image,
             ),
             daemon=True,
         )
@@ -6430,14 +7473,14 @@ class EditorApp:
         )
         self._report_self_upgrade(text, "done" if rb_ok else "error")
 
-    def _run_task(self, msg, model, online, cancel, history, use_file=False, use_web=False):
+    def _run_task(self, msg, model, online, cancel, history, use_file=False, use_web=False, image=None):
         self._web_data_seen = False
         self._task_provider = None
         try:
             if needs_analysis(msg):
-                self._run_steps(msg, model, online, cancel, history, use_file, use_web)
+                self._run_steps(msg, model, online, cancel, history, use_file, use_web, image=image)
             else:
-                self._run_direct(msg, model, online, cancel, history, use_file, use_web)
+                self._run_direct(msg, model, online, cancel, history, use_file, use_web, image=image)
             self._finalize_self_upgrade(cancel)
         except Exception as exc:
             try:
@@ -6800,6 +7843,9 @@ class EditorApp:
             target = command_preview(
                 str(call.get("question") or "").strip(), 90
             ) or "(بدون سؤال)"
+        elif tool == "save_user_info":
+            chat_role = "فایل"
+            target = "user_info.txt"
         elif tool in WEB_LABELS:
             chat_role = "وب"
         else:
@@ -6843,7 +7889,7 @@ class EditorApp:
         elif tool in WEB_LABELS and not self._ensure_access("web", cancel):
             ok = False
             result = "[خطا: دسترسی به وب داده نشد.]"
-        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and not self._ensure_access("file", cancel):
+        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and tool != "save_user_info" and not self._ensure_access("file", cancel):
             ok = False
             result = "[خطا: دسترسی به فایل‌ها داده نشد.]"
         elif tool == "list_installed_apps":
@@ -6902,6 +7948,19 @@ class EditorApp:
                     result = "[خطا: مهارت تغییر نکرد؛ کاربر اجازه نداد.]"
             else:
                 ok, result = execute_skill_tool(call)
+        elif tool == "save_user_info":
+            text = str(call.get("text") or "").strip()
+            if not text:
+                ok, result = False, "[خطا: متن اطلاعات کاربر خالی است.]"
+            elif not self._ask_approval(tool, "user_info.txt", call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: اطلاعات کاربر ذخیره نشد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: اطلاعات کاربر ذخیره نشد؛ کاربر اجازه نداد.]"
+            else:
+                save_user_info(text)
+                ok, result = True, "[انجام شد: اطلاعات کاربر ذخیره شد.]"
         elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
@@ -6945,7 +8004,7 @@ class EditorApp:
         self.root.after(0, lambda: self.append_chat(chat_role, short))
         return result
 
-    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None, use_file=None, use_web=None, on_piece=None):
+    def _answer_with_tools(self, prompt, system, model, online, cancel, max_rounds=6, history=None, use_file=None, use_web=None, on_piece=None, image=None):
         """Ask the model and run any approved file/web tool calls in a loop."""
         if use_file is None:
             use_file = bool(self.file_access_var.get())
@@ -6956,7 +8015,10 @@ class EditorApp:
             build_online_tool_specs(use_file, use_web, include_ask_user=True)
             if online else []
         )
+        image_data_url = image.get("data_url") if isinstance(image, dict) else image
         sys_text = self._system_with_skills(system)
+        if image_data_url:
+            sys_text += "\n\n" + IMAGE_PROMPT_GUIDE
         if use_file:
             sys_text += self._working_folder_prompt()
         if native_tools:
@@ -6976,7 +8038,7 @@ class EditorApp:
                 tool in TOOL_LABELS and use_file
             )
 
-        messages = build_messages(sys_text, prompt, history)
+        messages = build_messages(sys_text, prompt, history, image=image_data_url)
         answer = ""
         finished = False
         pinned = getattr(self, "_task_provider", None)
@@ -7081,11 +8143,17 @@ class EditorApp:
         return strip_tool_blocks(answer) if use_tools else answer
 
     def _system_with_skills(self, system):
-        """Add the text of enabled skills to the system prompt."""
+        """Add the text of enabled skills and saved user info to the system prompt."""
+        parts = []
+        if system:
+            parts.append(system)
+        user_info = load_user_info()
+        if user_info:
+            parts.append("### اطلاعات کاربر\n" + user_info)
         skills_text = active_skills_text()
-        if not skills_text:
-            return system
-        return (system + "\n\n" + skills_text) if system else skills_text
+        if skills_text:
+            parts.append(skills_text)
+        return "\n\n".join(parts)
 
     def _working_folder_prompt(self):
         """Tell the model which folder file tools can use right now."""
@@ -7104,7 +8172,36 @@ class EditorApp:
             "پس از موفقیت، تغییرات پس از راه‌اندازی مجدد برنامه فعال می‌شوند."
         ) % (self.work_dir(), APP_DIR)
 
-    def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
+    def _ensure_suggestions(self, answer, model, online, cancel):
+        """Guarantee a labeled suggestions block at the end of an answer."""
+        if not answer or "پیشنهادهای بعدی:" in answer:
+            return answer
+        if cancel.is_set():
+            return answer
+        suggestion_text = ""
+        try:
+            sys_text = (
+                "فقط 2 تا 3 پیشنهاد کوتاه برای گام بعدی بنویس. "
+                "هر پیشنهاد در یک خط جداگانه با - شروع شود. بدون توضیح اضافی."
+            )
+            prompt = "پاسخ زیر را بخوان و پیشنهاد بده:\n" + str(answer)[-1200:]
+            msgs = build_messages(sys_text, prompt)
+            suggestion_text = chat_messages(
+                model, msgs, cancel, max_tokens=128, online=online,
+            )
+        except Exception:
+            suggestion_text = ""
+        if cancel.is_set():
+            return answer
+        suggestion_text = (suggestion_text or "").strip()
+        if (not suggestion_text or suggestion_text.startswith("[خطا")
+                or "پیشنهادهای بعدی:" not in suggestion_text and not suggestion_text.startswith("-")):
+            suggestion_text = "- توضیح بیشتر بخواهید\n- سوال دیگری بپرسید\n- گام بعدی را ادامه دهید"
+        if "پیشنهادهای بعدی:" not in suggestion_text:
+            suggestion_text = "پیشنهادهای بعدی:\n" + suggestion_text
+        return str(answer).rstrip() + "\n\n" + suggestion_text
+
+    def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False, image=None):
         self.root.after(0, lambda: self._set_status("در حال پاسخ مستقیم...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -7117,7 +8214,7 @@ class EditorApp:
         on_piece, close = self._stream_writer("مدل")
         answer = self._answer_with_tools(
             msg, DIRECT_SYSTEM, model, online, cancel, history=history,
-            use_file=use_file, use_web=use_web, on_piece=on_piece,
+            use_file=use_file, use_web=use_web, on_piece=on_piece, image=image,
         )
 
         if cancel.is_set():
@@ -7126,12 +8223,13 @@ class EditorApp:
             return
 
         if answer and not answer.startswith("[خطا"):
+            answer = self._ensure_suggestions(answer, model, online, cancel)
             self._add_history("assistant", answer)
         close(final=answer or "[پاسخ خالی]")
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
         self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
-    def _run_steps(self, msg, model, online, cancel, history=None, use_file=False, use_web=False):
+    def _run_steps(self, msg, model, online, cancel, history=None, use_file=False, use_web=False, image=None):
         self.root.after(0, lambda: self._set_status("در حال تحلیل و برنامه‌ریزی...", "#cc7a00"))
         self.root.after(0, self.clear_steps)
         self.root.after(
@@ -7144,7 +8242,7 @@ class EditorApp:
             "اگر کار ساده است، فقط یک مرحله بنویس.\n\nکار: " + msg
         )
         plan_messages = build_messages(
-            self._system_with_skills(PLAN_SYSTEM), plan_prompt, history
+            self._system_with_skills(PLAN_SYSTEM), plan_prompt, history, image=image
         )
         plan_piece, plan_close = self._stream_writer("مدل")
         plan = chat_messages(
@@ -7191,7 +8289,7 @@ class EditorApp:
             step_piece, step_close = self._stream_writer("مدل")
             result = self._answer_with_tools(
                 exec_prompt, STEP_SYSTEM, model, online, cancel, history=history,
-                use_file=use_file, use_web=use_web, on_piece=step_piece,
+                use_file=use_file, use_web=use_web, on_piece=step_piece, image=image,
             )
 
             if cancel.is_set():
@@ -7202,10 +8300,13 @@ class EditorApp:
             results.append(entry)
             if result and not result.startswith("[خطا"):
                 saved.append(entry)
+            display_entry = entry
+            if result and not result.startswith("[خطا"):
+                display_entry = self._ensure_suggestions(entry, model, online, cancel)
             self.root.after(
                 0, lambda step=step: self.append_step("انجام شد: " + step, "done")
             )
-            step_close(final=entry)
+            step_close(final=display_entry)
 
         if saved:
             self._add_history("assistant", "\n".join(saved))
@@ -7238,6 +8339,10 @@ class EditorApp:
             self._set_activity("")
             self._refresh_queue_ui()
             self.input_text.focus_set()
+            if getattr(self, "_resume_after_stop", False):
+                self._resume_after_stop = False
+                # «ادامه بده» arrived while the task was still stopping.
+                self._continue_work("ادامه بده")
             return
 
         nxt = self._queue_next_index()
@@ -7247,6 +8352,7 @@ class EditorApp:
 
         self._queue_current = None
         self._queue_abort = False
+        self._resume_after_stop = False
         self._pending_jump = None
         self._jump_target_id = None
         self._jump_remaining = 0
