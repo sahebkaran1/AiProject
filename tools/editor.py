@@ -1044,6 +1044,7 @@ def normalize_online_config(data):
         "providers": [],
         "local_model": "",
         "last_used": {"name": "", "model": ""},
+        "preferred": {"name": "", "model": ""},
     }
     if not isinstance(data, dict):
         return cfg
@@ -1054,6 +1055,12 @@ def normalize_online_config(data):
         cfg["last_used"] = {
             "name": str(last.get("name") or "").strip(),
             "model": str(last.get("model") or "").strip(),
+        }
+    preferred = data.get("preferred")
+    if isinstance(preferred, dict):
+        cfg["preferred"] = {
+            "name": str(preferred.get("name") or "").strip(),
+            "model": str(preferred.get("model") or "").strip(),
         }
     items = data.get("providers")
     if isinstance(items, list):
@@ -1134,6 +1141,15 @@ def save_online_config(cfg, quiet=False):
         }
         if last["name"] or last["model"]:
             data["last_used"] = last
+        preferred = (cfg or {}).get("preferred")
+        if isinstance(preferred, dict) and (
+            str(preferred.get("name") or "").strip()
+            or str(preferred.get("model") or "").strip()
+        ):
+            data["preferred"] = {
+                "name": str(preferred.get("name") or "").strip(),
+                "model": str(preferred.get("model") or "").strip(),
+            }
         tmp_path = CONFIG_PATH + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -1208,6 +1224,8 @@ def execute_online_config_tool(call):
         )
     cfg = load_online_config()
     providers = [dict(p) for p in cfg.get("providers") or []]
+    if action in CONFIG_WRITE_ACTIONS:
+        _backup_path_copy(CONFIG_PATH)
     if action == "list":
         return True, _online_config_summary(cfg)
     if action == "activate":
@@ -1409,9 +1427,10 @@ def find_online_choice(online, label):
     return None
 
 
-def _last_used_first(providers):
+def _last_used_first(providers, last=None):
     """Put the provider that answered last time first; keep the rest in order."""
-    last = LAST_ONLINE_USED
+    if last is None:
+        last = LAST_ONLINE_USED
     name = strip_bidi_marks(str(last.get("name") or "")).strip().lower()
     model = str(last.get("model") or "").strip().lower()
     if not providers or not (name or model):
@@ -1443,6 +1462,34 @@ def _last_used_first(providers):
     if chosen is None:
         return providers
     return [chosen] + [p for p in providers if p is not chosen]
+
+
+def provider_is_free(provider):
+    """True for free providers (no API key, or a name marked «رایگان»/free)."""
+    p = provider if isinstance(provider, dict) else {}
+    tier = str(p.get("tier") or "").strip().lower()
+    if tier in ("free", "strong"):
+        return tier == "free"
+    name = strip_bidi_marks(str(p.get("name") or "")).lower()
+    if "رایگان" in name or "free" in name:
+        return True
+    return not _has_api_key(p)
+
+
+def order_providers_for_task(providers, hard=False):
+    """Order providers to save cost: free for routine work, strong for hard work.
+
+    All enabled providers stay in the list as fallback. The provider that
+    answered last goes first inside its own group.
+    """
+    items = [p for p in providers or [] if isinstance(p, dict)]
+    strong = [p for p in items if not provider_is_free(p)]
+    free = [p for p in items if provider_is_free(p)]
+    strong_ids = {_provider_identity(p) for p in strong}
+    free = [p for p in free if _provider_identity(p) not in strong_ids]
+    strong = _last_used_first(strong)
+    free = _last_used_first(free)
+    return (strong + free) if hard else (free + strong)
 
 
 def _is_online_error(text):
@@ -2455,6 +2502,10 @@ def approval_detail(tool, path, call):
         detail += "\nwinget برنامه را روی سیستم %s می‌کند." % (
             "نصب" if action == "install" else "حذف"
         )
+        detail += (
+            "\n⚠ هشدار: این کار برنامه‌های نصب‌شده روی ویندوز را تغییر می‌دهد "
+            "و بازگردانی خودکار ندارد. حذف برنامه ممکن است داده‌های آن را هم پاک کند."
+        )
         return detail
     if tool in MT5_TOOLS:
         if tool == "open_mt5":
@@ -2471,6 +2522,7 @@ def approval_detail(tool, path, call):
             detail = "فایل داخل پوشهٔ MQL5 نوشته یا جایگزین می‌شود.\nحجم محتوا: %d کاراکتر" % len(content)
             if content.strip():
                 detail += "\nپیش‌نمایش محتوا:\n" + _preview_text(content)
+            detail += "\nنسخهٔ قبلی فایل پیش از تغییر در پوشهٔ mt5_backups ذخیره می‌شود."
             return detail
         if tool == "edit_mt5_file":
             old = str(call.get("old") or "")
@@ -2480,6 +2532,7 @@ def approval_detail(tool, path, call):
             )
             detail += "\nمتن قدیم (-):\n" + _preview_text(old)
             detail += "\nمتن جدید (+):\n" + _preview_text(new)
+            detail += "\nنسخهٔ قبلی فایل پیش از تغییر در پوشهٔ mt5_backups ذخیره می‌شود."
             return detail
         if tool == "compile_mql5":
             raw = str(call.get("path") or "").strip()
@@ -2499,6 +2552,10 @@ def approval_detail(tool, path, call):
             detail += "\nمهلت زمانی: %d ثانیه" % _limit_timeout(
                 call.get("timeout"), MT5_DEFAULT_BACKTEST_TIMEOUT, MT5_MAX_BACKTEST_TIMEOUT
             )
+            detail += (
+                "\n⚠ هشدار: بک‌تست ترمینال MetaTrader 5 را اجرا می‌کند، فایل گزارش و لاگ "
+                "می‌نویسد و ممکن است مدت زیادی پردازنده را مشغول کند."
+            )
             return detail
         return "ابزار متاتریدر ۵: %s" % tool
     if tool == "open_path":
@@ -2508,6 +2565,10 @@ def approval_detail(tool, path, call):
             detail += "\nاین نشانی در مرورگر پیش‌فرض باز می‌شود."
         else:
             detail += "\nاین مورد با برنامهٔ پیش‌فرض ویندوز باز می‌شود."
+        detail += (
+            "\n⚠ هشدار: باز کردن برنامه یا نشانی می‌تواند برنامه‌ای را اجرا کند "
+            "یا صفحهٔ وب باز کند. فقط هدفی را باز کن که به آن اعتماد داری."
+        )
         return detail
     if tool == "run_command":
         command = str(call.get("command") or "").strip()
@@ -2516,7 +2577,27 @@ def approval_detail(tool, path, call):
         detail += "\nپوشهٔ کاری: " + (raw_cwd or "پوشهٔ پروژه")
         detail += "\nمهلت زمانی: %d ثانیه" % _command_timeout(call.get("timeout"))
         detail += "\nاین دستور روی سیستم اجرا می‌شود."
+        detail += (
+            "\n⚠ هشدار: این دستور می‌تواند فایل‌ها، برنامه‌ها، تنظیمات یا اتصال شبکه را "
+            "تغییر دهد. امکان بازگردانی خودکار وجود ندارد."
+        )
         return detail
+    if tool == "save_user_info":
+        return (
+            "اطلاعات کاربر در user_info.txt ذخیره می‌شود و در پاسخ‌های بعدی به مدل داده می‌شود.\n"
+            "⚠ هشدار: فقط اطلاعات درست و غیرحساس را ذخیره کن."
+        )
+    if tool == "control_app":
+        action = str((call or {}).get("action") or "").strip().lower()
+        names = {
+            "set_internet": "دسترسی اینترنت (AI آنلاین و وب)",
+            "set_files": "دسترسی فایل‌ها",
+        }
+        return (
+            "تغییر دسترسی برنامه: %s\n"
+            "⚠ هشدار: با روشن بودن دسترسی، کارهای بعدی بدون پرسش دوباره اجرا می‌شوند."
+            % names.get(action, action or "-")
+        )
     if tool == "write_file":
         content = call.get("content")
         content = "" if content is None else str(content)
@@ -2574,12 +2655,29 @@ def approval_detail(tool, path, call):
     return detail
 
 
-def requires_explicit_approval(tool, path):
-    """True for changes to the app's own code/skills, which always need a yes/no."""
-    if tool in SKILL_WRITE_TOOLS:
+RISKY_EXPLICIT_TOOLS = (
+    "run_command", "open_path", "winget_install", "winget_uninstall",
+    "save_user_info",
+)
+MT5_EXPLICIT_TOOLS = ("write_mt5_file", "edit_mt5_file", "run_mt5_backtest")
+CONTROL_EXPLICIT_ACTIONS = ("set_internet", "set_files")
+
+
+def requires_explicit_approval(tool, path, call=None):
+    """True for risky or self-changing actions that always need a direct yes/no.
+
+    Standing file permission does not skip these: shell commands, program
+    install/remove, opening programs or web addresses, saving user info,
+    changing permissions, MT5 writes/backtests, and changes to the app's own
+    code, config or skills.
+    """
+    if tool in SKILL_WRITE_TOOLS or tool == CONFIG_TOOL_NAME:
         return True
-    if tool == CONFIG_TOOL_NAME:
+    if tool in RISKY_EXPLICIT_TOOLS or tool in MT5_EXPLICIT_TOOLS:
         return True
+    if tool == "control_app":
+        action = str((call or {}).get("action") or "").strip().lower()
+        return action in CONTROL_EXPLICIT_ACTIONS
     if tool in WRITE_TOOLS and path:
         try:
             if _is_inside(path, APP_DIR):
@@ -2587,6 +2685,21 @@ def requires_explicit_approval(tool, path):
         except Exception:
             pass
     return False
+
+
+def _backup_path_copy(path):
+    """Copy an existing file to <name>.bak next to it before a risky change."""
+    try:
+        if not path or not os.path.isfile(path):
+            return ""
+        backup = path + ".bak"
+        with open(path, "rb") as src:
+            raw = src.read()
+        with open(backup, "wb") as dst:
+            dst.write(raw)
+        return backup
+    except OSError:
+        return ""
 
 
 # ---------- backups ----------
@@ -6203,6 +6316,8 @@ def execute_skill_tool(call):
             os.makedirs(SKILLS_DIR, exist_ok=True)
             path = os.path.join(SKILLS_DIR, name + ".md")
             existed = os.path.isfile(path)
+            _backup_path_copy(path)
+            _backup_path_copy(SKILLS_CONFIG_PATH)
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
                 f.write(content)
             os.replace(path + ".tmp", path)
@@ -6237,6 +6352,7 @@ def execute_skill_tool(call):
             enabled.add(name)
         else:
             enabled.discard(name)
+        _backup_path_copy(SKILLS_CONFIG_PATH)
         if not save_enabled_skills(enabled):
             return False, "[خطا: ذخیرهٔ وضعیت مهارت ناموفق بود.]"
         return True, "مهارت %s %s شد." % (name, "فعال" if flag else "غیرفعال")
@@ -8327,6 +8443,7 @@ class EditorApp:
         LAST_ONLINE_USED["name"] = name
         LAST_ONLINE_USED["model"] = model
         self.online_config["last_used"] = {"name": name, "model": model}
+        self.online_config["preferred"] = {"name": name, "model": model}
         save_online_config(self.online_config, quiet=True)
         self._refresh_active_model()
         try:
@@ -10207,7 +10324,7 @@ class EditorApp:
             )
             self._refresh_queue_ui()
             return True
-        backend = self._resolve_task_backend()
+        backend = self._resolve_backend_for(items[idx].get("text", ""))
         if backend is None:
             return False
         for j in range(0, idx):
@@ -10238,7 +10355,7 @@ class EditorApp:
         if idx is None:
             self._notify_queue("فرمانی در انتظار برای ادامه نیست.")
             return
-        backend = self._resolve_task_backend()
+        backend = self._resolve_backend_for(items[idx].get("text", ""))
         if backend is None:
             return
         self._queue_abort = False
@@ -10246,7 +10363,14 @@ class EditorApp:
         self._queue_current = None
         self._launch_queue_item(idx, backend)
 
-    def _resolve_task_backend(self):
+    def _resolve_backend_for(self, msg=""):
+        """Call _resolve_task_backend with the message, keeping old 0-arg stubs working."""
+        try:
+            return self._resolve_task_backend(msg)
+        except TypeError:
+            return self._resolve_task_backend()
+
+    def _resolve_task_backend(self, msg=""):
         model = (self._local_model or self.model_var.get()).strip()
         # No local model? Use online automatically if a provider is set up.
         want_online = self.online_var.get() or (
@@ -10260,13 +10384,39 @@ class EditorApp:
                     parent=self.root,
                 )
                 return None
+            providers = [
+                dict(p) for p in self.online_config.get("providers", [])
+                if isinstance(p, dict)
+            ]
+            hard = needs_analysis(msg)
+            preferred = self.online_config.get("preferred")
+            chosen = None
+            if isinstance(preferred, dict) and (preferred.get("name") or preferred.get("model")):
+                want_name = strip_bidi_marks(str(preferred.get("name") or "")).strip().lower()
+                want_model = str(preferred.get("model") or "").strip().lower()
+                for p in providers:
+                    p_name = strip_bidi_marks(
+                        str(p.get("name") or p.get("model") or "API")
+                    ).strip().lower()
+                    p_model = str(p.get("model") or "").strip().lower()
+                    if (not want_name or p_name == want_name) and (
+                        not want_model or p_model == want_model
+                    ):
+                        chosen = p
+                        break
+            if chosen is not None:
+                ordered = [chosen] + order_providers_for_task(
+                    [p for p in providers if p is not chosen], hard=hard
+                )
+            else:
+                # Routine questions use free models; hard analysis uses stronger ones.
+                ordered = order_providers_for_task(providers, hard=hard)
             online = {
                 "use_online": True,
-                "providers": [dict(p) for p in self.online_config.get("providers", [])],
+                "providers": ordered,
+                "_pinned": True,
             }
             model = ""
-            # Keep LAST_ONLINE_USED so the next chat starts with the provider
-            # that answered last; if it fails, the others are tried in order.
             self._refresh_active_model()
         else:
             online = None
@@ -10338,7 +10488,7 @@ class EditorApp:
 
     def _start_new_queue_run(self, text, image=None):
         self._queue_ensure()
-        backend = self._resolve_task_backend()
+        backend = self._resolve_backend_for(text)
         if backend is None:
             return False
         self._queue_items = []
@@ -10412,7 +10562,7 @@ class EditorApp:
                 continue
             break
         if backend is None:
-            backend = self._resolve_task_backend()
+            backend = self._resolve_backend_for(item.get("text", ""))
         if backend is None:
             self._queue_current = None
             self._apply_busy_ui(False)
@@ -11174,7 +11324,7 @@ class EditorApp:
         if cancel.is_set():
             return False
         access_var = getattr(self, "file_access_var", None)
-        explicit = requires_explicit_approval(tool, path)
+        explicit = requires_explicit_approval(tool, path, call)
         if not explicit and access_var is not None and bool(access_var.get()):
             return True
         label = TOOL_LABELS.get(tool) or tool
@@ -11198,6 +11348,14 @@ class EditorApp:
         elif tool in MT5_TOOLS:
             title = "تأیید کار MetaTrader 5"
             text = "اجازه می‌دهی این کار متاتریدر ۵ انجام شود؟\n\n%s\nهدف: %s\n%s" % (label, path, detail)
+            if tool in ("write_mt5_file", "edit_mt5_file"):
+                text += "\nنسخهٔ قبلی فایل در پوشهٔ mt5_backups ذخیره می‌شود."
+        elif tool == "control_app":
+            title = "تأیید تغییر دسترسی برنامه"
+            text = "اجازه می‌دهی این تغییر در برنامه انجام شود؟\n\n%s\n%s" % (label, detail)
+        elif tool == "save_user_info":
+            title = "تأیید ذخیرهٔ اطلاعات کاربر"
+            text = "اجازه می‌دهی این اطلاعات ذخیره شود؟\n\n%s\n%s" % (label, detail)
         elif tool in WRITE_TOOLS and path and _is_inside(path, APP_DIR):
             title = "تأیید ویرایش خود برنامه"
             text = (
@@ -11209,6 +11367,8 @@ class EditorApp:
         else:
             title = "تأیید تغییر فایل"
             text = "اجازه می‌دهی این کار انجام شود؟\n\n%s\nمسیر: %s\n%s" % (label, path, detail)
+            if tool in WRITE_TOOLS:
+                text += "\nقبل از تغییر، نسخهٔ پشتیبان ذخیره می‌شود و با «بازگرداندن آخرین تغییر» قابل برگشت است."
 
         if getattr(self, "_web_data_seen", False):
             text += (

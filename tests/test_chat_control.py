@@ -6,8 +6,10 @@ Run from the project root:
 """
 
 import importlib.util
+import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -360,6 +362,237 @@ class ControlAppTests(unittest.TestCase):
             app._start_new_chat.assert_called_once_with(tmp)
         ok, text = app._control_app({"action": "new_chat", "value": "Z:/no/such/dir"}, None)
         self.assertFalse(ok)
+
+
+class SecurityApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.providers = [
+            {"name": "قوی", "base_url": "https://a.test/v1", "model": "m1", "api_key": "k", "enabled": True},
+            {"name": "رایگان", "tier": "free", "base_url": "https://b.test/v1", "model": "m2", "api_key": "", "enabled": True},
+        ]
+
+    def test_risky_tools_always_need_direct_approval(self):
+        for tool in (
+            "run_command", "winget_install", "winget_uninstall", "open_path",
+            "save_user_info", "write_mt5_file", "edit_mt5_file", "run_mt5_backtest",
+        ):
+            self.assertTrue(editor.requires_explicit_approval(tool, "x"), tool)
+        self.assertTrue(editor.requires_explicit_approval(
+            "control_app", "", {"action": "set_internet"}
+        ))
+        self.assertTrue(editor.requires_explicit_approval(
+            "control_app", "", {"action": "set_files"}
+        ))
+        self.assertFalse(editor.requires_explicit_approval(
+            "control_app", "", {"action": "status"}
+        ))
+        self.assertFalse(editor.requires_explicit_approval("compile_mql5", "Experts\\A.mq5"))
+
+    def test_risky_ask_still_asks_when_file_access_is_on(self):
+        asked = []
+        old = editor.messagebox.askyesno
+        editor.messagebox.askyesno = lambda title, text, **k: asked.append((title, text)) or True
+        self.addCleanup(lambda: setattr(editor.messagebox, "askyesno", old))
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = FakeRoot()
+        app.file_access_var = FakeVar(True)
+        app.web_access_var = FakeVar(True)
+        app._web_data_seen = False
+        cancel = threading.Event()
+        cases = [
+            ("run_command", "C:/work", {"tool": "run_command", "command": "del *.*"}),
+            ("winget_uninstall", "C:/work", {"tool": "winget_uninstall", "package": "7zip.7zip"}),
+            ("open_path", "notepad", {"tool": "open_path", "target": "notepad"}),
+            ("run_mt5_backtest", "MyEA", {"tool": "run_mt5_backtest", "expert": "MyEA"}),
+            ("control_app", "دسترسی", {"tool": "control_app", "action": "set_internet", "value": "true"}),
+        ]
+        for tool, target, call in cases:
+            self.assertTrue(app._ask_approval(tool, target, call, cancel), tool)
+        self.assertEqual(len(asked), len(cases))
+        joined = "\n".join(text for _, text in asked)
+        self.assertIn("هشدار", joined)
+        self.assertIn("del *.*", joined)
+        self.assertIn("7zip.7zip", joined)
+
+    def test_approval_details_show_consequences(self):
+        self.assertIn("هشدار", editor.approval_detail(
+            "run_command", "C:/work", {"command": "rm -rf x"}
+        ))
+        self.assertIn("بازگردانی خودکار", editor.approval_detail(
+            "run_command", "C:/work", {"command": "x"}
+        ))
+        self.assertIn("هشدار", editor.approval_detail(
+            "winget_install", "C:/work", {"package": "Google.Chrome"}
+        ))
+        self.assertIn("هشدار", editor.approval_detail(
+            "open_path", "https://example.com", {"target": "https://example.com"}
+        ))
+        self.assertIn("هشدار", editor.approval_detail(
+            "run_mt5_backtest", "MyEA", {"expert": "MyEA"}
+        ))
+        self.assertIn("mt5_backups", editor.approval_detail(
+            "write_mt5_file", "Experts\\A.mq5", {"content": "x"}
+        ))
+        self.assertIn("هشدار", editor.approval_detail(
+            "control_app", "دسترسی", {"action": "set_files"}
+        ))
+        self.assertIn("user_info.txt", editor.approval_detail(
+            "save_user_info", "user_info.txt", {"text": "x"}
+        ))
+
+    def test_online_config_change_keeps_bak_backup(self):
+        original_path = editor.CONFIG_PATH
+        self.addCleanup(setattr, editor, "CONFIG_PATH", original_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            editor.CONFIG_PATH = os.path.join(tmp, "online_config.json")
+            old = {
+                "use_online": True,
+                "providers": [{
+                    "name": "a", "base_url": "https://a.test/v1", "model": "old",
+                    "api_key": "k", "enabled": True,
+                }],
+            }
+            with open(editor.CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(old, f)
+            ok, _ = editor.execute_online_config_tool(
+                {"action": "update", "name": "a", "model": "new"}
+            )
+            self.assertTrue(ok)
+            bak = editor.CONFIG_PATH + ".bak"
+            self.assertTrue(os.path.isfile(bak))
+            with open(bak, encoding="utf-8") as f:
+                self.assertIn("old", f.read())
+            with open(editor.CONFIG_PATH, encoding="utf-8") as f:
+                self.assertIn("new", f.read())
+
+    def test_skill_change_keeps_bak_backup(self):
+        original_dir = editor.SKILLS_DIR
+        original_cfg = editor.SKILLS_CONFIG_PATH
+        self.addCleanup(setattr, editor, "SKILLS_DIR", original_dir)
+        self.addCleanup(setattr, editor, "SKILLS_CONFIG_PATH", original_cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            editor.SKILLS_DIR = os.path.join(tmp, "skills")
+            editor.SKILLS_CONFIG_PATH = os.path.join(tmp, "skills_config.json")
+            ok, _ = editor.execute_skill_tool(
+                {"tool": "write_skill", "name": "rule", "content": "v1"}
+            )
+            self.assertTrue(ok)
+            ok, _ = editor.execute_skill_tool(
+                {"tool": "write_skill", "name": "rule", "content": "v2"}
+            )
+            self.assertTrue(ok)
+            bak = os.path.join(editor.SKILLS_DIR, "rule.md.bak")
+            self.assertTrue(os.path.isfile(bak))
+            with open(bak, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "v1")
+
+
+class CostRoutingTests(unittest.TestCase):
+    def providers(self):
+        return [
+            {"name": "هوشیار ۲۴", "base_url": "https://a.test/v1", "model": "strong", "api_key": "k", "enabled": True},
+            {"name": "رایگان ۱", "base_url": "https://b.test/v1", "model": "free1", "api_key": "", "enabled": True},
+            {"name": "dl.new (رایگان)", "base_url": "https://c.test/v1", "model": "free2", "api_key": "k", "enabled": True},
+        ]
+
+    def test_free_provider_detection(self):
+        self.assertTrue(editor.provider_is_free({"name": "BlockRun (رایگان)", "api_key": "k"}))
+        self.assertTrue(editor.provider_is_free({"name": "x", "api_key": ""}))
+        self.assertFalse(editor.provider_is_free({"name": "هوشیار ۲۴", "api_key": "k"}))
+        self.assertTrue(editor.provider_is_free({"name": "x", "api_key": "k", "tier": "free"}))
+        self.assertFalse(editor.provider_is_free({"name": "x", "api_key": "", "tier": "strong"}))
+
+    def test_routine_uses_free_first_and_hard_uses_strong_first(self):
+        original = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original))
+        editor.LAST_ONLINE_USED.update(name="", model="")
+        providers = self.providers()
+        routine = editor.order_providers_for_task(providers, hard=False)
+        self.assertEqual([p["model"] for p in routine], ["free1", "free2", "strong"])
+        hard = editor.order_providers_for_task(providers, hard=True)
+        self.assertEqual([p["model"] for p in hard], ["strong", "free1", "free2"])
+
+    def test_last_used_goes_first_inside_its_tier(self):
+        original = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original))
+        editor.LAST_ONLINE_USED.update(name="dl.new (رایگان)", model="free2")
+        providers = self.providers()
+        routine = editor.order_providers_for_task(providers, hard=False)
+        self.assertEqual([p["model"] for p in routine], ["free2", "free1", "strong"])
+        hard = editor.order_providers_for_task(providers, hard=True)
+        self.assertEqual([p["model"] for p in hard], ["strong", "free2", "free1"])
+
+    def test_duplicate_free_of_strong_provider_is_dropped(self):
+        providers = [
+            {"name": "هوشیار ۲۴", "base_url": "https://a.test/v1", "model": "m", "api_key": "k", "enabled": True},
+            {"name": "Kilo (رایگان)", "base_url": "https://a.test/v1", "model": "m", "api_key": "", "enabled": True},
+        ]
+        out = editor.order_providers_for_task(providers, hard=False)
+        self.assertEqual([p["name"] for p in out], ["هوشیار ۲۴"])
+
+    def test_resolve_task_backend_orders_by_task_difficulty(self):
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = FakeRoot()
+        app.online_var = FakeVar(True)
+        app.model_var = FakeVar("")
+        app._local_model = ""
+        app._refresh_active_model = mock.Mock()
+        app.online_config = {"use_online": True, "providers": self.providers()}
+        app._online_config_complete = lambda: True
+        original = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original))
+        editor.LAST_ONLINE_USED.update(name="", model="")
+
+        _, online = app._resolve_task_backend("سلام خوبی؟")
+        self.assertEqual(
+            editor.enabled_online_providers(online)[0]["model"], "free1"
+        )
+        hard_msg = "یک برنامهٔ کامل بنویس و کد را تحلیل کن. " * 6
+        _, online = app._resolve_task_backend(hard_msg)
+        self.assertEqual(
+            editor.enabled_online_providers(online)[0]["model"], "strong"
+        )
+        self.assertEqual(len(editor.enabled_online_providers(online)), 3)
+
+    def test_explicit_preferred_model_goes_first(self):
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = FakeRoot()
+        app.online_var = FakeVar(True)
+        app.model_var = FakeVar("")
+        app._local_model = ""
+        app._refresh_active_model = mock.Mock()
+        app._online_config_complete = lambda: True
+        app.online_config = {
+            "use_online": True,
+            "providers": self.providers(),
+            "preferred": {"name": "رایگان ۱", "model": "free1"},
+        }
+        original = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original))
+        editor.LAST_ONLINE_USED.update(name="", model="")
+        hard_msg = "یک برنامهٔ کامل بنویس و کد را تحلیل کن. " * 6
+        _, online = app._resolve_task_backend(hard_msg)
+        ordered = editor.enabled_online_providers(online)
+        self.assertEqual(ordered[0]["model"], "free1")
+        self.assertEqual(len(ordered), 3)
+
+    def test_preferred_is_saved_and_loaded(self):
+        original_path = editor.CONFIG_PATH
+        original_used = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(setattr, editor, "CONFIG_PATH", original_path)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        with tempfile.TemporaryDirectory() as tmp:
+            editor.CONFIG_PATH = os.path.join(tmp, "online_config.json")
+            cfg = {
+                "use_online": True,
+                "providers": self.providers(),
+                "preferred": {"name": "رایگان ۱", "model": "free1"},
+            }
+            editor.LAST_ONLINE_USED.update(name="", model="")
+            self.assertTrue(editor.save_online_config(cfg, quiet=True))
+            loaded = editor.load_online_config()
+            self.assertEqual(loaded["preferred"]["name"], "رایگان ۱")
+            self.assertEqual(loaded["preferred"]["model"], "free1")
 
 
 if __name__ == "__main__":
