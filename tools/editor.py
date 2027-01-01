@@ -10,11 +10,13 @@ import base64
 import datetime
 import difflib
 import html as html_lib
+import ipaddress
 import json
 import locale
 import os
 import re
 import shutil
+import socket
 import ssl
 import struct
 import subprocess
@@ -907,13 +909,17 @@ def _close_response(resp):
         pass
 
 
-def _cancellable_urlopen(req, timeout, cancel_event, context=None):
+def _cancellable_urlopen(req, timeout, cancel_event, context=None, opener=None):
     """Run urlopen in a worker thread so Stop can abandon a connect hang.
 
     Returns the response, or None if cancelled. Raises on other errors.
     """
+    if opener is not None:
+        open_call = lambda: opener.open(req, timeout=timeout)
+    else:
+        open_call = lambda: urllib.request.urlopen(req, timeout=timeout, context=context)
     if cancel_event is None:
-        return urllib.request.urlopen(req, timeout=timeout, context=context)
+        return open_call()
 
     result = {"resp": None, "exc": None}
     done = threading.Event()
@@ -922,7 +928,7 @@ def _cancellable_urlopen(req, timeout, cancel_event, context=None):
         try:
             if cancel_event.is_set():
                 return
-            resp = urllib.request.urlopen(req, timeout=timeout, context=context)
+            resp = open_call()
             if cancel_event.is_set():
                 _close_response(resp)
                 return
@@ -2589,15 +2595,24 @@ def approval_detail(tool, path, call):
         )
     if tool == "control_app":
         action = str((call or {}).get("action") or "").strip().lower()
+        value = str((call or {}).get("value") or "").strip().lower()
         names = {
             "set_internet": "دسترسی اینترنت (AI آنلاین و وب)",
             "set_files": "دسترسی فایل‌ها",
         }
-        return (
-            "تغییر دسترسی برنامه: %s\n"
-            "⚠ هشدار: با روشن بودن دسترسی، کارهای بعدی بدون پرسش دوباره اجرا می‌شوند."
-            % names.get(action, action or "-")
+        if value in ("true", "1", "on", "yes", "فعال", "روشن"):
+            change = "این دسترسی روشن می‌شود."
+        elif value in ("false", "0", "off", "no", "غیرفعال", "خاموش"):
+            change = "این دسترسی خاموش می‌شود."
+        else:
+            change = ""
+        detail = "تغییر دسترسی برنامه: %s" % names.get(action, action or "-")
+        if change:
+            detail += "\n" + change
+        detail += (
+            "\n⚠ هشدار: با روشن بودن دسترسی، کارهای بعدی بدون پرسش دوباره اجرا می‌شوند."
         )
+        return detail
     if tool == "write_file":
         content = call.get("content")
         content = "" if content is None else str(content)
@@ -3029,7 +3044,78 @@ def run_self_upgrade_validation(base_dir=None, app_dir=None, timeout=None):
 
 
 # ---------- web tools ----------
+def _ip_is_internal(ip):
+    """True for loopback, private, link-local, reserved and other non-public IPs."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global
+
+
+INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan")
+
+
+def _host_is_internal(host):
+    """True when a host name or IP points to this computer or the local network."""
+    host = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(INTERNAL_HOST_SUFFIXES):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%")[0])
+    except ValueError:
+        ip = None
+    if ip is not None:
+        return _ip_is_internal(ip)
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False  # unknown host: the fetch itself fails with a network error
+    for info in infos:
+        try:
+            addr = str(info[4][0]).split("%")[0]
+            ip = ipaddress.ip_address(addr)
+        except (IndexError, ValueError):
+            continue
+        if _ip_is_internal(ip):
+            return True
+    return False
+
+
+def url_safety_error(url):
+    """Return an error text when the URL is not a safe public http(s) address."""
+    raw = str(url or "").strip()
+    if not raw:
+        return "نشانی داده نشده است."
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return "نشانی معتبر نیست."
+    if parts.scheme.lower() not in ("http", "https"):
+        return "فقط نشانی http و https مجاز است."
+    host = parts.hostname or ""
+    if not host:
+        return "نشانی معتبر نیست."
+    if _host_is_internal(host):
+        return "دسترسی به نشانی‌های داخلی و محلی مثل localhost و شبکهٔ محلی مجاز نیست."
+    return ""
+
+
+class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that lead to a local or internal address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        err = url_safety_error(target)
+        if err:
+            raise urllib.error.URLError(err)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def _http_get(url, timeout=20, cancel_event=None):
+    err = url_safety_error(url)
+    if err:
+        raise ValueError(err)
     req = urllib.request.Request(
         url,
         headers={
@@ -3038,7 +3124,13 @@ def _http_get(url, timeout=20, cancel_event=None):
             "Accept-Language": "fa,en;q=0.8",
         },
     )
-    resp = _cancellable_urlopen(req, timeout, cancel_event, context=_ssl_context())
+    context = _ssl_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(context=context),
+        _GuardedRedirectHandler(),
+    )
+    resp = _cancellable_urlopen(req, timeout, cancel_event, context=context, opener=opener)
     if resp is None:
         return ""
     try:
@@ -3289,9 +3381,12 @@ def _search_web(query, cancel_event=None):
 
 
 def _fetch_url(url, cancel_event=None):
-    """Download a page and return its text."""
+    """Download a page and return its text. Internal addresses are refused."""
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
+    err = url_safety_error(url)
+    if err:
+        raise ValueError(err)
     raw = _http_get(url, cancel_event=cancel_event)
     head = raw[:3000].lower()
     text = _strip_html(raw) if ("<html" in head or "<body" in head) else raw.strip()
@@ -3310,9 +3405,23 @@ _WEB_TOOL_MARK_RE = re.compile(
 )
 
 
+_WEB_DATA_MARK_RE = re.compile(
+    r"\[[^\]\n]{0,200}(?:داده[^\]\n]*وب|WEB_DATA)[^\]\n]{0,200}\]",
+    re.I,
+)
+_CHAT_TOKEN_RE = re.compile(
+    r"<\|\s*/?\s*(?:im_start|im_end|system|assistant|user|tool|endoftext|"
+    r"start_header_id|end_header_id)\s*\|>",
+    re.I,
+)
+
+
 def _as_web_data(text):
-    """Mark web text as data and remove fake tool block markers."""
-    clean = _WEB_TOOL_MARK_RE.sub(" ", str(text or ""))
+    """Mark web text as data and strip fake tool blocks and data markers."""
+    clean = str(text or "")
+    clean = _WEB_TOOL_MARK_RE.sub(" ", clean)
+    clean = _WEB_DATA_MARK_RE.sub(" ", clean)
+    clean = _CHAT_TOKEN_RE.sub(" ", clean)
     return "%s\n%s\n%s" % (WEB_DATA_START, clean, WEB_DATA_END)
 
 
@@ -11334,7 +11443,11 @@ class EditorApp:
 
         if tool == "run_command":
             title = "تأیید اجرای دستور"
-            text = "اجازه می‌دهی این دستور اجرا شود؟\n\n%s\nپوشهٔ کاری: %s\n%s" % (label, path, detail)
+            body = "\n".join(
+                ln for ln in detail.split("\n")
+                if not ln.startswith("پوشهٔ کاری: ")
+            )
+            text = "اجازه می‌دهی این دستور اجرا شود؟\n\n%s\nپوشهٔ کاری: %s\n%s" % (label, path, body)
         elif tool == "open_path":
             title = "تأیید باز کردن"
             text = "اجازه می‌دهی این مورد باز شود؟\n\n%s\n%s" % (label, detail)
