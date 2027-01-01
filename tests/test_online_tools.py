@@ -849,7 +849,8 @@ class ToolLoopTests(OnlineTestCase):
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
         self.assertEqual(
             names,
-            ["ask_user"] + list(editor.MT5_TOOLS) + ["manage_online_config"],
+            ["ask_user", "show_chart", "control_app"]
+            + list(editor.MT5_TOOLS) + ["manage_online_config"],
         )
         tool_msg = self.server.requests[1]["body"]["messages"][-1]
         self.assertEqual(tool_msg["role"], "tool")
@@ -906,7 +907,7 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(
             [t["function"]["name"] for t in first_body["tools"]],
             [
-                "ask_user",
+                "ask_user", "show_chart", "control_app",
                 "read_file", "write_file", "edit_file", "list_dir",
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
@@ -1017,7 +1018,7 @@ class ToolLoopTests(OnlineTestCase):
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
         self.assertEqual(
             names,
-            ["ask_user"] + list(editor.MT5_TOOLS)
+            ["ask_user", "show_chart", "control_app"] + list(editor.MT5_TOOLS)
             + ["manage_online_config", "search_web", "fetch_url", "get_weather"],
         )
 
@@ -1075,8 +1076,8 @@ class ToolLoopTests(OnlineTestCase):
         self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
         answer = app._answer_with_tools("هوا", "SYS", "", online, self.cancel, history=[])
         self.assertEqual(answer, "پاسخ نهایی")
-        # After the model is chosen, only the provider with that model stays.
-        self.assertEqual(seen, [["اول", "دوم"], ["دوم"]])
+        # The used provider goes first; the other provider stays as fallback.
+        self.assertEqual(seen, [["اول", "دوم"], ["دوم", "اول"]])
 
     def test_mid_task_failover_uses_next_service_with_same_model(self):
         backup = FakeServer()
@@ -1100,16 +1101,16 @@ class ToolLoopTests(OnlineTestCase):
             )
         )
         self.server.reply_json({"error": {"message": "boom"}}, status=500)
-        backup.reply_sse(text_sse(["ادامه کار"]))
+        other.reply_sse(text_sse(["ادامه کار"]))
         answer = self.run_loop(app, online=online)
         self.assertEqual(answer, "ادامه کار")
-        self.assertEqual(other.requests, [])
-        self.assertEqual(len(backup.requests), 1)
-        self.assertEqual(backup.requests[0]["body"]["model"], "m1")
-        self.assertEqual(editor.LAST_ONLINE_USED["name"], "s2")
-        self.assertEqual(editor.LAST_ONLINE_USED["model"], "m1")
+        self.assertEqual(len(other.requests), 1)
+        self.assertEqual(other.requests[0]["body"]["model"], "m2")
+        self.assertEqual(backup.requests, [])
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "s3")
+        self.assertEqual(editor.LAST_ONLINE_USED["model"], "m2")
 
-    def test_mid_task_failover_does_not_change_model(self):
+    def test_mid_task_failover_uses_next_model(self):
         other = FakeServer()
         self.addCleanup(other.close)
         original_used = dict(editor.LAST_ONLINE_USED)
@@ -1128,10 +1129,13 @@ class ToolLoopTests(OnlineTestCase):
             )
         )
         self.server.reply_json({"error": {"message": "boom"}}, status=500)
+        other.reply_sse(text_sse(["جواب از مدل دوم"]))
         answer = self.run_loop(app, online=online)
-        self.assertTrue(answer.startswith("[خطا"))
-        self.assertEqual(other.requests, [])
-        self.assertEqual(editor.LAST_ONLINE_USED["model"], "m1")
+        self.assertEqual(answer, "جواب از مدل دوم")
+        self.assertEqual(len(other.requests), 1)
+        self.assertEqual(other.requests[0]["body"]["model"], "m2")
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "s3")
+        self.assertEqual(editor.LAST_ONLINE_USED["model"], "m2")
 
     def test_first_model_stays_pinned_in_next_step(self):
         other = FakeServer()
@@ -2265,14 +2269,14 @@ class ProviderOrderTests(unittest.TestCase):
     def test_used_provider_moves_first_without_changing_original(self):
         online = self.online()
         out = editor._prefer_online_provider(online, "b", "m1")
-        self.assertEqual([p["name"] for p in out["providers"]], ["b", "a"])
+        self.assertEqual([p["name"] for p in out["providers"]], ["b", "a", "c"])
         self.assertEqual([p["name"] for p in online["providers"]], ["a", "b", "c"])
 
-    def test_providers_with_other_models_are_removed(self):
+    def test_providers_with_other_models_stay_as_fallback(self):
         online = self.online()
         out = editor._prefer_online_provider(online, "a", "m1")
-        self.assertEqual([p["name"] for p in out["providers"]], ["a", "b"])
-        self.assertTrue(all(p["model"] == "m1" for p in out["providers"]))
+        self.assertEqual([p["name"] for p in out["providers"]], ["a", "b", "c"])
+        self.assertEqual([p["model"] for p in out["providers"]], ["m1", "m1", "m2"])
 
     def test_same_unknown_or_missing_provider_keeps_order(self):
         online = {

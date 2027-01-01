@@ -79,7 +79,8 @@ FILE_TOOL_SYSTEM = (
     "mt5_status (بدون آرگومان)، open_mt5 (path اختیاری)، open_metaeditor (path)، "
     "list_mt5_files (path و recursive و ext)، read_mt5_file (path)، write_mt5_file (path و content)، "
     "edit_mt5_file (path و old و new)، compile_mql5 (path)، "
-    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs). "
+    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs)، "
+    "show_chart (type و title و labels و values و caption اختیاری)، control_app (action و value). "
     "هر بار فقط یک ابزار را صدا بزن. "
     "برای کار با متاتریدر ۵ و کدنویسی MQL5 از ابزارهای mt5 استفاده کن؛ "
     "ابتدا با mt5_status مسیر نصب و پوشهٔ MQL5 را ببین، مسیر فایل‌ها را نسبت به پوشهٔ MQL5 بنویس "
@@ -124,6 +125,7 @@ NATIVE_TOOL_SYSTEM = (
     "برای دسکتاپ دکمهٔ «گفتگوی دسکتاپ» را بزند. "
     "اما اگر پوشهٔ کاری فعلی همان پوشه است، با ابزار list_dir محتویات آن را ببین.\n"
     "اگر اطلاعات کافی نیست یا ابهامی هست، از کاربر سؤال بپرس و منتظر پاسخ او بمان.\n"
+    "جواب نهایی را کوتاه، ساده و روشن بنویس. اگر نمودار یا ابزاری نتیجه داد، در یک جملهٔ کوتاه نتیجه را بگو.\n"
     "در پایان هر پاسخ، دقیقاً یک بخش با عنوان «پیشنهادهای بعدی:» بگذار و زیر آن 2 تا 3 گزینهٔ کوتاه به صورت لیست بولت."
 )
 
@@ -132,8 +134,8 @@ TOOL_NAMES = (
     "search_web", "fetch_url", "get_weather", "read_file", "write_file",
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
-    "list_skills", "write_skill", "set_skill_enabled", "ask_user", "save_user_info",
-    "manage_online_config",
+    "list_skills", "write_skill",     "set_skill_enabled", "ask_user", "save_user_info",
+    "manage_online_config", "show_chart", "control_app",
     "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
     "read_mt5_file", "write_mt5_file", "edit_mt5_file", "compile_mql5",
     "run_mt5_backtest",
@@ -149,6 +151,7 @@ ARG_NAME = {
     "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
     "set_skill_enabled": "name", "ask_user": "question",
     "save_user_info": "text", "manage_online_config": "action",
+    "show_chart": "title", "control_app": "action",
     "mt5_status": "", "open_mt5": "",
     "open_metaeditor": "path", "list_mt5_files": "path",
     "read_mt5_file": "path", "write_mt5_file": "path",
@@ -211,7 +214,8 @@ MT5_LOCAL_SYSTEM = (
     "ابزارهای دیگر MetaTrader 5: mt5_status (بدون آرگومان)، open_metaeditor (path)، "
     "list_mt5_files (path و recursive و ext)، read_mt5_file (path)، write_mt5_file (path و content)، "
     "edit_mt5_file (path و old و new)، compile_mql5 (path)، "
-    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs). "
+    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs)، "
+    "show_chart (type و title و labels و values و caption اختیاری)، control_app (action و value). "
     "برای تعویض ست (تنظیمات ورودی اکسپرت) در بک‌تست، نام فایل ست را در set بده "
     "(فایل‌های ست در MQL5\\Profiles\\Tester هستند) یا مقدار ورودی‌ها را در inputs بده. "
     "اگر MetaTrader 5 پیدا نشد، برنامه خودش پوشهٔ نصب را در چت از کاربر می‌پرسد و دوباره تلاش می‌کند. "
@@ -258,6 +262,8 @@ TOOL_LABELS = {
     "ask_user": "پرسیدن سؤال از کاربر",
     "save_user_info": "ذخیرهٔ اطلاعات کاربر",
     "manage_online_config": "مدیریت تنظیمات API آنلاین",
+    "show_chart": "کشیدن نمودار در چت",
+    "control_app": "کنترل برنامه از چت",
     "mt5_status": "بررسی وضعیت متاتریدر ۵",
     "open_mt5": "باز کردن متاتریدر ۵",
     "open_metaeditor": "باز کردن MetaEditor",
@@ -269,8 +275,13 @@ TOOL_LABELS = {
     "run_mt5_backtest": "اجرای بک‌تست متاتریدر ۵",
 }
 
-# Tool that only asks the user something; always available, no file/web access needed.
+# Tools that always work from chat, with no file/web access needed.
 ASK_TOOLS = ("ask_user",)
+CHART_TOOLS = ("show_chart",)
+APP_CONTROL_TOOLS = ("control_app",)
+
+# Start of the label used for an online model in the bottom model picker.
+ONLINE_MODEL_PREFIX = "آنلاین: "
 
 # Assistant-managed online API settings tool; always available, every change
 # needs explicit user approval, and direct file tools still cannot touch the config.
@@ -354,6 +365,8 @@ CHAT_ROLE_STYLES = {
     "اینترنت": ("اینترنت", "#f0fdf4", "#15803d", "#334155", "tool"),
     "مهارت": ("مهارت", "#faf5ff", "#7c3aed", "#334155", "tool"),
     "تنظیمات": ("تنظیمات API", "#f5f3ff", "#6d28d9", "#334155", "tool"),
+    "نمودار": ("نمودار", "#ffffff", "#0d9488", "#0f172a", "tool"),
+    "برنامه": ("برنامه", "#ffffff", "#4f46e5", "#334155", "tool"),
 }
 CHAT_DEFAULT_STYLE = ("ابزار", "#ffffff", "#475569", "#334155", "tool")
 CHAT_CARD_BORDERS = {"user": "#c7d2fe", "model": UI_BORDER, "tool": UI_BORDER}
@@ -1358,6 +1371,44 @@ def enabled_online_providers(online):
     return []
 
 
+def online_model_label(provider):
+    """Label of one online provider in the bottom model picker."""
+    p = provider if isinstance(provider, dict) else {}
+    name = strip_bidi_marks(str(p.get("name") or p.get("model") or "API")).strip()
+    model = str(p.get("model") or "").strip()
+    return "%s%s / %s" % (ONLINE_MODEL_PREFIX, name, model)
+
+
+def online_model_choices(online):
+    """Return the model picker labels for enabled online providers, in try order."""
+    out = []
+    seen = set()
+    for p in enabled_online_providers(online):
+        label = online_model_label(p)
+        if label in seen:
+            continue
+        seen.add(label)
+        out.append(label)
+    return out
+
+
+def find_online_choice(online, label):
+    """Return the provider that matches a model picker label, or None."""
+    key = strip_bidi_marks(str(label or "")).strip()
+    if not key:
+        return None
+    providers = enabled_online_providers(online)
+    for p in providers:
+        if online_model_label(p) == key:
+            return p
+    short = key[len(ONLINE_MODEL_PREFIX):] if key.startswith(ONLINE_MODEL_PREFIX) else key
+    for p in providers:
+        label_short = online_model_label(p)[len(ONLINE_MODEL_PREFIX):]
+        if label_short == short:
+            return p
+    return None
+
+
 def _last_used_first(providers):
     """Put the provider that answered last time first; keep the rest in order."""
     last = LAST_ONLINE_USED
@@ -1420,28 +1471,37 @@ def _online_timeout(provider):
 
 
 def _prefer_online_provider(online, name, model):
-    """Keep the same model for the rest of a task and put the used provider first.
+    """Put the provider that answered first and keep the rest as fallback.
 
-    Providers with another model are removed, so the model cannot change in
-    the middle of a task. If no provider uses this model, the config stays
-    as it is.
+    The order is fixed for the task. Other providers stay in the list, so if
+    the first one fails the next enabled provider is tried.
     """
     providers = online.get("providers") if isinstance(online, dict) else None
     if not isinstance(providers, list) or not providers:
         return online
-    same = [
-        p for p in providers
-        if isinstance(p, dict) and (p.get("model") or "").strip() == model
-    ]
-    if not same:
-        return online
     used = None
-    for p in same:
-        p_name = (p.get("name") or p.get("model") or "API").strip()
-        if p_name == name:
-            used = p
-            break
-    ordered = ([used] + [p for p in same if p is not used]) if used else same
+    want_name = strip_bidi_marks(str(name or "")).strip().lower()
+    want_model = str(model or "").strip().lower()
+    for p in providers:
+        if not isinstance(p, dict):
+            continue
+        if want_model and str(p.get("model") or "").strip().lower() != want_model:
+            continue
+        p_name = strip_bidi_marks(
+            str(p.get("name") or p.get("model") or "API")
+        ).strip().lower()
+        if want_name and p_name != want_name:
+            continue
+        used = p
+        break
+    if used is None and want_model:
+        for p in providers:
+            if isinstance(p, dict) and str(p.get("model") or "").strip().lower() == want_model:
+                used = p
+                break
+    if used is None:
+        return online
+    ordered = [used] + [p for p in providers if p is not used]
     if len(ordered) == len(providers) and all(a is b for a, b in zip(ordered, providers)):
         return online
     out = dict(online)
@@ -1482,6 +1542,40 @@ _ONLINE_TOOL_DEFS = {
             "model": "Model name, for example gpt-4o-mini (add/update).",
             "api_key": "API key when the provider needs one (add/update).",
             "enabled": "true or false for set_enabled, or for add/update.",
+        },
+        ["action"],
+    ),
+    "show_chart": (
+        "Draw a simple chart inside the chat so the user sees the numbers at a glance. "
+        "Use it for comparisons, trends, shares or backtest results. "
+        "Keep labels short. Give one short caption sentence that says the main point of the chart.",
+        {
+            "type": {"type": "string", "description": "Chart type: bar, line or pie. Default: bar."},
+            "title": "Short chart title.",
+            "labels": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Short labels, one for each value (1 to 24 items).",
+            },
+            "values": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "Numeric values, same count as labels.",
+            },
+            "caption": "Optional one-sentence takeaway shown under the chart.",
+            "unit": "Optional short unit such as % or USD.",
+        },
+        ["labels", "values"],
+    ),
+    "control_app": (
+        "Read status or control the app from the chat: show the current stage and state, list or "
+        "select the model, open the settings windows, turn permissions on or off, or start a new chat. "
+        "Use it when the user asks to change the app itself instead of asking to edit files with file tools.",
+        {
+            "action": "One of: status, models, select_model, set_internet, set_files, show_steps, "
+            "open_online_settings, open_skills, open_user_info, open_mt5_settings, new_chat.",
+            "value": "Optional value for the action: true or false for permissions and show_steps, "
+            "a model or provider name for select_model, or a folder path for new_chat.",
         },
         ["action"],
     ),
@@ -1704,11 +1798,15 @@ _ONLINE_TOOL_DEFS = {
 }
 
 
-def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=False, include_mt5=False, include_config=False):
+def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=False, include_mt5=False, include_config=False, include_chart=False, include_control=False):
     """Return OpenAI-style tool definitions for the enabled abilities."""
     names = []
     if include_ask_user:
         names.append("ask_user")
+    if include_chart:
+        names.append("show_chart")
+    if include_control:
+        names.append("control_app")
     if include_mt5 and not use_file:
         names.extend(MT5_TOOLS)
     if use_file:
@@ -5842,6 +5940,195 @@ def active_skills_text():
     return "\n\n".join(parts)
 
 
+APP_STAGES = (
+    (1, "درک درخواست"),
+    (2, "برنامه‌ریزی"),
+    (3, "اجرا"),
+    (4, "بررسی نتیجه"),
+    (5, "آماده"),
+)
+CHART_TYPES = ("bar", "line", "pie")
+
+
+def stage_status_text(stage, detail=""):
+    """Return a short status line that shows the stage of the current work."""
+    total = len(APP_STAGES)
+    try:
+        stage = max(1, min(total, int(stage)))
+    except (TypeError, ValueError):
+        stage = 1
+    names = dict(APP_STAGES)
+    text = "مرحله %d از %d: %s" % (stage, total, names.get(stage, ""))
+    detail = strip_bidi_marks(str(detail or "")).strip()
+    if detail:
+        text += " — " + detail
+    return text
+
+
+def parse_chart_spec(call):
+    """Validate a show_chart call. Returns (spec, error)."""
+    call = call if isinstance(call, dict) else {}
+    kind = str(call.get("type") or call.get("kind") or "bar").strip().lower()
+    if kind not in CHART_TYPES:
+        return None, "[خطا: نوع نمودار باید bar، line یا pie باشد.]"
+    title = strip_bidi_marks(str(call.get("title") or "")).strip() or "نمودار"
+    labels = call.get("labels")
+    values = call.get("values")
+    if isinstance(labels, str):
+        labels = [part.strip() for part in re.split(r"[,،\n]", labels) if part.strip()]
+    if isinstance(values, str):
+        values = [part.strip() for part in re.split(r"[,،\n]", values) if part.strip()]
+    if not isinstance(labels, list) or not isinstance(values, list):
+        return None, "[خطا: labels و values باید فهرست باشند.]"
+    parsed = []
+    for item in values:
+        try:
+            num = float(str(item).replace(",", "").replace("٫", "").strip())
+        except (TypeError, ValueError):
+            return None, "[خطا: مقدار نمودار عددی نیست: %s]" % item
+        parsed.append(num)
+    if not parsed or len(parsed) != len(labels):
+        return None, "[خطا: تعداد labels و values باید برابر و بیشتر از صفر باشد.]"
+    if len(parsed) > 24:
+        return None, "[خطا: حداکثر ۲۴ مقدار برای نمودار مجاز است.]"
+    clean_labels = [
+        strip_bidi_marks(str(label)).strip() or str(i + 1)
+        for i, label in enumerate(labels)
+    ]
+    caption = strip_bidi_marks(str(call.get("caption") or "")).strip()
+    unit = str(call.get("unit") or "").strip()
+    spec = {
+        "type": kind,
+        "title": title[:80],
+        "labels": clean_labels,
+        "values": parsed,
+        "caption": caption[:240],
+        "unit": unit[:16],
+    }
+    return spec, None
+
+
+def _chart_number(value):
+    """Short text for a chart number: no trailing zeros."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if abs(num - round(num)) < 1e-9:
+        return str(int(round(num)))
+    return ("%.2f" % num).rstrip("0").rstrip(".")
+
+
+def _shorten_text(text, limit=160):
+    value = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(value) <= limit:
+        return value
+    return value[: limit - 1].rstrip() + "…"
+
+
+def build_app_context(
+    work_dir="", online_config=None, user_info="", skills=None,
+    enabled_skills=None, mt5_info=None, git_branch="", git_commit="",
+    extra_files=None,
+):
+    """Build a short Persian summary of the app, user and project."""
+    lines = ["### وضعیت برنامه و پروژه (خودت، کاربر و پروژه)"]
+    lines.append("- برنامه: AIPROJECT، دستیار فارسی Tkinter؛ کد اصلی در tools/editor.py.")
+    if work_dir:
+        lines.append("- پوشهٔ کاری فعلی: %s" % work_dir)
+    if extra_files:
+        lines.append("- فایل‌های پوشهٔ کاری: %s" % "، ".join(extra_files[:8]))
+    if git_branch or git_commit:
+        text = "- گیت: شاخه %s" % (git_branch or "-")
+        if git_commit:
+            text += "، آخرین کامیت: %s" % git_commit
+        lines.append(text)
+    providers = enabled_online_providers(online_config or {})
+    labels = []
+    for p in providers:
+        label = "%s / %s" % (p.get("name") or "-", p.get("model") or "-")
+        if label not in labels:
+            labels.append(label)
+    if labels:
+        lines.append("- مدل‌های آنلاین آماده (به همین ترتیب امتحان می‌شوند): %s" % "، ".join(labels))
+    else:
+        lines.append("- مدل آنلاین: تنظیم نشده")
+    local_model = str((online_config or {}).get("local_model") or "").strip()
+    if local_model:
+        lines.append("- مدل محلی انتخاب‌شده: %s" % local_model)
+    if skills:
+        enabled = set(enabled_skills or [])
+        active = [name for name in skills if not enabled or name in enabled]
+        if active:
+            lines.append("- مهارت‌های فعال: %s" % "، ".join(active))
+    if user_info:
+        lines.append("- اطلاعات کاربر: %s" % _shorten_text(user_info, 200))
+    if isinstance(mt5_info, dict):
+        if mt5_info.get("mql5_ok"):
+            lines.append("- MetaTrader 5: آماده (%s)" % (mt5_info.get("terminal") or "پیدا شد"))
+        else:
+            lines.append("- MetaTrader 5: تنظیم نشده")
+    return "\n".join(lines)
+
+
+def collect_app_context(work_dir=""):
+    """Gather a live summary of the app, user and project for the prompt."""
+    try:
+        online_config = load_online_config()
+    except Exception:
+        online_config = None
+    try:
+        user_info = load_user_info()
+    except Exception:
+        user_info = ""
+    skills = []
+    enabled = set()
+    try:
+        skills = list(read_skills().keys())
+        enabled = load_enabled_skills()
+    except Exception:
+        pass
+    mt5_info = {}
+    try:
+        if "detect_mt5" in globals():
+            mt5_info = detect_mt5()
+    except Exception:
+        mt5_info = {}
+    files = []
+    git_branch = ""
+    git_commit = ""
+    if work_dir and os.path.isdir(work_dir):
+        try:
+            files = [
+                name for name in sorted(os.listdir(work_dir))
+                if not name.startswith(".")
+            ][:10]
+        except Exception:
+            files = []
+        for args, key in (
+            (["rev-parse", "--abbrev-ref", "HEAD"], "branch"),
+            (["log", "-1", "--pretty=%s"], "commit"),
+        ):
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", work_dir] + args,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    timeout=3, text=True, encoding="utf-8", errors="replace",
+                )
+                value = (proc.stdout or "").strip()
+            except Exception:
+                value = ""
+            if key == "branch":
+                git_branch = value
+            else:
+                git_commit = _shorten_text(value, 70)
+    return build_app_context(
+        work_dir=work_dir, online_config=online_config, user_info=user_info,
+        skills=skills, enabled_skills=enabled, mt5_info=mt5_info,
+        git_branch=git_branch, git_commit=git_commit, extra_files=files,
+    )
+
+
 def load_user_info():
     try:
         with open(USER_INFO_PATH, "r", encoding="utf-8") as f:
@@ -6629,9 +6916,11 @@ class EditorApp:
         root.geometry("1000x650")
         root.minsize(640, 460)
         self._local_model = ""
+        self._local_models = []
 
         self._build_ui()
         self._refresh_conversation_ui()
+        self._refresh_model_choices()
         self._load_models()
         self._render_history()
         if self.online_var.get():
@@ -7844,9 +8133,9 @@ class EditorApp:
                 if self.online_config.get("use_online") or self.internet_var.get():
                     self._set_internet_permission(True)
                 else:
-                    self._sync_source_ui()
+                    self._refresh_model_choices()
                     self._refresh_access_status()
-                self._refresh_active_model()
+                self._refresh_model_choices()
             except Exception:
                 pass
         try:
@@ -8025,9 +8314,42 @@ class EditorApp:
             self.web_access_var.set(bool(enable))
             self._on_toggle_web_access()
 
+    def _select_online_provider(self, provider):
+        """Put one online provider first; the other providers stay as fallback."""
+        name = str(provider.get("name") or provider.get("model") or "API").strip()
+        model = str(provider.get("model") or "").strip()
+        if hasattr(self, "internet_var"):
+            self.internet_var.set(True)
+            self._set_internet_permission(True)
+            self.online_var.set(True)
+        else:
+            self.online_config["use_online"] = True
+        LAST_ONLINE_USED["name"] = name
+        LAST_ONLINE_USED["model"] = model
+        self.online_config["last_used"] = {"name": name, "model": model}
+        save_online_config(self.online_config, quiet=True)
+        self._refresh_active_model()
+        try:
+            self.append_chat(
+                "اینترنت",
+                "مدل آنلاین انتخاب شد: %s. اگر جواب ندهد، سرویس بعدی امتحان می‌شود."
+                % online_model_label(provider),
+            )
+        except Exception:
+            pass
+
     def _on_model_selected(self, event=None):
-        value = self.model_var.get().strip()
-        if not value or value not in list(self.model_combo["values"]):
+        value = strip_bidi_marks(self.model_var.get()).strip()
+        values = [
+            strip_bidi_marks(str(v)).strip()
+            for v in list(self.model_combo["values"])
+        ]
+        if not value or value not in values:
+            return
+        if value.startswith(ONLINE_MODEL_PREFIX):
+            provider = find_online_choice(self.online_config, value)
+            if provider is not None:
+                self._select_online_provider(provider)
             return
         was_online = self.online_var.get()
         self._local_model = value
@@ -8046,9 +8368,7 @@ class EditorApp:
         providers = enabled_online_providers(self.online_config)
         if not providers:
             return "آنلاین: بدون سرویس فعال"
-        p = providers[0]
-        name = (p.get("name") or p.get("model") or "API").strip()
-        return "آنلاین: %s / %s" % (name, (p.get("model") or "").strip())
+        return online_model_label(providers[0])
 
     def _refresh_active_model(self):
         """Show in the top bar which model (local or online) is active."""
@@ -8064,6 +8384,18 @@ class EditorApp:
             text = "بدون مدل محلی"
             self.model_var.set("")
         self.active_model_label.configure(text=bidi_label("مدل اکتیو: " + text))
+
+    def _refresh_model_choices(self):
+        """Fill the bottom model picker with online models and local models."""
+        values = online_model_choices(self.online_config)
+        for name in getattr(self, "_local_models", []) or []:
+            if name not in values:
+                values.append(name)
+        try:
+            self.model_combo["values"] = values
+        except Exception:
+            return
+        self._sync_source_ui()
 
     def _persist_last_used_provider(self):
         """Save the provider that answered last so the next start uses it first."""
@@ -8106,6 +8438,16 @@ class EditorApp:
         fg, bg = palette.get(color, (color, "#f1f5f9"))
         self.status_label.configure(text=bidi_label(text), fg=fg, bg=bg)
 
+    def _set_stage(self, stage, detail=""):
+        """Set the status bar to a numbered stage, so the user sees progress."""
+        try:
+            self._stage = int(stage)
+        except (TypeError, ValueError):
+            self._stage = 1
+        self._set_status(
+            stage_status_text(stage, detail), "#006400" if self._stage >= 5 else "#cc7a00"
+        )
+
     def _set_activity(self, text="", active=False):
         """Show the exact action currently being executed in the activity strip."""
         label = getattr(self, "activity_label", None)
@@ -8120,6 +8462,158 @@ class EditorApp:
         else:
             label.configure(text="فعالیت فعلی: —", bg="#f8fafc", fg="#9ca3af")
             bar.configure(bg="#f8fafc")
+
+    def _show_chart(self, call):
+        """Validate a show_chart call and draw it in the chat. Returns (ok, message)."""
+        spec, err = parse_chart_spec(call)
+        if err:
+            return False, err
+        try:
+            self.root.after(0, lambda s=spec: self._append_chart_bubble(s))
+        except Exception as exc:
+            return False, "[خطا: کشیدن نمودار ممکن نشد: %s]" % exc
+        caption = spec.get("caption") or ""
+        msg = "نمودار «%s» کشیده شد (%d مقدار)." % (spec["title"], len(spec["values"]))
+        if caption:
+            msg += " " + caption
+        return True, msg
+
+    def _append_chart_bubble(self, spec):
+        """Draw a simple bar, line or pie chart as a chat bubble."""
+        outer = tk.Frame(self._chat_inner, bg=UI_BG)
+        outer.pack(fill="x", padx=(8, 12), pady=(6, 3))
+        card = tk.Frame(
+            outer, bg="#ffffff", padx=12, pady=8,
+            highlightbackground=UI_BORDER, highlightthickness=1,
+        )
+        card.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            card, text="● نمودار", bg="#ffffff", fg="#0d9488",
+            font=("Tahoma", 8, "bold"), anchor="e",
+        ).pack(fill="x")
+        tk.Label(
+            card, text=bidi_label(spec.get("title") or "نمودار"), bg="#ffffff",
+            fg=UI_TEXT, font=("Tahoma", 10, "bold"), anchor="e",
+        ).pack(fill="x", pady=(2, 4))
+        width = max(260, min(640, int(getattr(self, "_chat_width", 600) or 600) - 48))
+        height = 200
+        canvas = tk.Canvas(
+            card, width=width, height=height, bg="#ffffff", highlightthickness=0
+        )
+        canvas.pack(fill="x")
+        self._draw_chart_canvas(canvas, spec, width, height)
+        if spec.get("caption"):
+            tk.Label(
+                card, text=bidi_label(spec["caption"]), bg="#ffffff",
+                fg="#334155", font=("Tahoma", 9), anchor="e", justify="right",
+                wraplength=max(120, width - 10),
+            ).pack(fill="x", pady=(4, 0))
+        for widget in (card, canvas):
+            self._bind_chat_wheel(widget)
+        try:
+            self._scroll_chat_to_end()
+        except Exception:
+            pass
+
+    def _draw_chart_canvas(self, canvas, spec, width, height):
+        """Draw bars, a line or pie slices on a Tk canvas."""
+        kind = spec.get("type") or "bar"
+        labels = spec.get("labels") or []
+        values = spec.get("values") or []
+        palette = (
+            "#4f46e5", "#0d9488", "#f59e0b", "#e11d48",
+            "#7c3aed", "#0284c7", "#65a30d", "#db2777",
+        )
+        pad_left, pad_right, pad_top, pad_bottom = 36, 14, 18, 38
+        plot_w = max(40, width - pad_left - pad_right)
+        plot_h = max(40, height - pad_top - pad_bottom)
+        if kind == "pie":
+            total = sum(abs(v) for v in values) or 1.0
+            size = max(30, min(plot_w, plot_h) - 8)
+            cx = pad_left + plot_w // 2
+            cy = pad_top + plot_h // 2
+            start = 90.0
+            for i, value in enumerate(values):
+                extent = 360.0 * abs(value) / total
+                canvas.create_arc(
+                    cx - size // 2, cy - size // 2, cx + size // 2, cy + size // 2,
+                    start=start, extent=-extent, fill=palette[i % len(palette)],
+                    outline="#ffffff", width=2,
+                )
+                start -= extent
+            legend = "  |  ".join(
+                "%s: %s" % (labels[i][:10], _chart_number(values[i]))
+                for i in range(len(values))
+            )
+            canvas.create_text(
+                width // 2, height - 12, text=legend[:70], fill="#475569",
+                font=("Tahoma", 7),
+            )
+            return
+        max_v = max(list(values) + [0.0])
+        min_v = min(list(values) + [0.0])
+        span = (max_v - min_v) or 1.0
+
+        def y_of(value):
+            return pad_top + plot_h - (value - min_v) / span * plot_h
+
+        base_y = pad_top + plot_h
+        canvas.create_line(
+            pad_left, pad_top, pad_left, base_y, fill="#e2e8f0"
+        )
+        canvas.create_line(
+            0 + pad_left, base_y, pad_left + plot_w, base_y, fill="#94a3b8"
+        )
+        canvas.create_text(
+            pad_left - 6, pad_top + 4, text=_chart_number(max_v), anchor="e",
+            fill="#64748b", font=("Tahoma", 7),
+        )
+        canvas.create_text(
+            pad_left - 6, base_y - 4, text=_chart_number(min_v), anchor="e",
+            fill="#64748b", font=("Tahoma", 7),
+        )
+        count = len(values)
+        unit = spec.get("unit") or ""
+        if kind == "bar":
+            slot = plot_w / max(1, count)
+            bar_w = max(6.0, slot * 0.62)
+            for i, value in enumerate(values):
+                x0 = pad_left + i * slot + (slot - bar_w) / 2.0
+                y0 = y_of(max(value, 0.0))
+                y1 = y_of(min(value, 0.0))
+                if abs(y1 - y0) < 1:
+                    y1 = y0 - 1
+                canvas.create_rectangle(
+                    x0, y0, x0 + bar_w, y1,
+                    fill=palette[i % len(palette)], outline="",
+                )
+                label_y = y0 - 8 if value >= 0 else y1 + 8
+                canvas.create_text(
+                    x0 + bar_w / 2.0, label_y,
+                    text=_chart_number(value) + unit, fill="#334155",
+                    font=("Tahoma", 7),
+                )
+                canvas.create_text(
+                    x0 + bar_w / 2.0, base_y + 12, text=labels[i][:12],
+                    fill="#475569", font=("Tahoma", 7),
+                )
+            return
+        coords = []
+        for i, value in enumerate(values):
+            x = pad_left + (plot_w * (i / (count - 1)) if count > 1 else plot_w / 2.0)
+            coords.extend([x, y_of(value)])
+        if len(coords) >= 4:
+            canvas.create_line(*coords, fill=palette[0], width=2)
+        for i, value in enumerate(values):
+            x = pad_left + (plot_w * (i / (count - 1)) if count > 1 else plot_w / 2.0)
+            y = y_of(value)
+            canvas.create_oval(
+                x - 3, y - 3, x + 3, y + 3, fill=palette[0], outline="#ffffff"
+            )
+            canvas.create_text(
+                x, base_y + 12, text=labels[i][:12],
+                fill="#475569", font=("Tahoma", 7),
+            )
 
     def _show_tool_activity(self, label, target):
         self.append_step("در حال اجرا: %s -> %s" % (label, target), "running")
@@ -8554,14 +9048,15 @@ class EditorApp:
             pass
 
     def _apply_models(self, models):
-        self.model_combo["values"] = models
+        self._local_models = list(models or [])
         chosen = resolve_model_name(self.online_config.get("local_model"), models)
         if chosen:
             self._local_model = chosen
-            self.model_var.set(chosen)
+            if not self.online_var.get():
+                self.model_var.set(chosen)
         elif not self.online_var.get():
             self._set_status("آماده - مدل محلی در دسترس نیست", "#cc7a00")
-        self._sync_source_ui()
+        self._refresh_model_choices()
 
     def open_skills_dialog(self):
         dlg = tk.Toplevel(self.root)
@@ -10176,6 +10671,7 @@ class EditorApp:
     def _run_task(self, msg, model, online, cancel, history, use_file=False, use_web=False, image=None):
         self._web_data_seen = False
         self._task_provider = None
+        self._task_context = None
         try:
             if needs_analysis(msg):
                 self._run_steps(msg, model, online, cancel, history, use_file, use_web, image=image)
@@ -10833,6 +11329,12 @@ class EditorApp:
         elif tool == "save_user_info":
             chat_role = "فایل"
             target = "user_info.txt"
+        elif tool in CHART_TOOLS:
+            chat_role = "نمودار"
+            target = str(call.get("title") or "").strip() or "نمودار"
+        elif tool in APP_CONTROL_TOOLS:
+            chat_role = "برنامه"
+            target = str(call.get("action") or "").strip() or "وضعیت"
         elif tool in MT5_TOOLS:
             chat_role = "متاتریدر"
             target = str(call.get("path") or call.get("expert") or "").strip() or label
@@ -10875,6 +11377,10 @@ class EditorApp:
                         self.root.after(0, _record_qa)
                     except Exception:
                         pass
+        elif tool in CHART_TOOLS:
+            ok, result = self._show_chart(call)
+        elif tool in APP_CONTROL_TOOLS:
+            ok, result = self._control_app(call, cancel)
         elif tool in CONFIG_TOOLS:
             action = str(call.get("action") or "").strip().lower()
             if action in CONFIG_WRITE_ACTIONS and not self._ask_approval(tool, target, call, cancel):
@@ -10893,7 +11399,7 @@ class EditorApp:
         elif tool in WEB_LABELS and not self._ensure_access("web", cancel):
             ok = False
             result = "[خطا: دسترسی به وب داده نشد.]"
-        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and tool != "save_user_info" and not self._ensure_access("file", cancel):
+        elif tool in TOOL_LABELS and tool not in SKILL_TOOLS and tool != "save_user_info" and tool not in CHART_TOOLS and tool not in APP_CONTROL_TOOLS and not self._ensure_access("file", cancel):
             ok = False
             result = "[خطا: دسترسی به فایل‌ها داده نشد.]"
         elif tool == "list_installed_apps":
@@ -11054,12 +11560,15 @@ class EditorApp:
         native_tools = (
             build_online_tool_specs(
                 use_file, use_web, include_ask_user=True, include_mt5=True,
-                include_config=True,
+                include_config=True, include_chart=True, include_control=True,
             )
             if online else []
         )
         image_data_url = image.get("data_url") if isinstance(image, dict) else image
         sys_text = self._system_with_skills(system)
+        context = self._app_context_prompt()
+        if context:
+            sys_text += "\n\n" + context
         if image_data_url:
             sys_text += "\n\n" + IMAGE_PROMPT_GUIDE
         if use_file:
@@ -11077,7 +11586,10 @@ class EditorApp:
             sys_text += "\n\n" + ASK_TOOL_SYSTEM
             sys_text += "\n\n" + CONFIG_TOOL_SYSTEM
         def allowed(tool):
-            if tool in ASK_TOOLS or tool in MT5_TOOLS or tool in CONFIG_TOOLS:
+            if (
+                tool in ASK_TOOLS or tool in MT5_TOOLS or tool in CONFIG_TOOLS
+                or tool in CHART_TOOLS or tool in APP_CONTROL_TOOLS
+            ):
                 return True
             return (tool in WEB_LABELS and use_web) or (
                 tool in TOOL_LABELS and use_file
@@ -11100,15 +11612,13 @@ class EditorApp:
                 tool_calls_out=api_calls if native_tools else None,
             )
             if online and LAST_ONLINE_USED.get("model"):
-                used = (
+                # Put the provider that answered last first for the next round;
+                # the other providers stay as fallback if it stops answering.
+                pinned = (
                     LAST_ONLINE_USED.get("name") or "",
                     LAST_ONLINE_USED.get("model") or "",
                 )
-                # Pin the first model of the task. A later provider may take
-                # over the work only if it uses the same model.
-                if not pinned or used[1] == pinned[1]:
-                    pinned = used
-                    self._task_provider = pinned
+                self._task_provider = pinned
             if cancel.is_set():
                 break
             if native_tools:
@@ -11217,6 +11727,182 @@ class EditorApp:
             "پس از موفقیت، تغییرات پس از راه‌اندازی مجدد برنامه فعال می‌شوند."
         ) % (self.work_dir(), APP_DIR)
 
+    def _app_context_prompt(self):
+        """Return the live app/project/user summary for the system prompt."""
+        cached = getattr(self, "_task_context", None)
+        if cached is not None:
+            return cached
+        try:
+            text = collect_app_context(self.work_dir())
+        except Exception:
+            text = ""
+        self._task_context = text
+        return text
+
+    def _run_on_ui(self, func, timeout=5.0):
+        """Run func on the Tk main thread and return its result (or None)."""
+        box = {"done": threading.Event(), "value": None}
+
+        def call():
+            try:
+                box["value"] = func()
+            except Exception:
+                box["value"] = None
+            finally:
+                box["done"].set()
+
+        try:
+            self.root.after(0, call)
+        except Exception:
+            return None
+        box["done"].wait(timeout)
+        return box["value"]
+
+    def _app_status_text(self):
+        """Short Persian status: stage, model, permissions and working folder."""
+        online = self.online_config or {}
+        providers = enabled_online_providers(online)
+        stage = getattr(self, "_stage", 5)
+        model = ""
+        try:
+            model = self.model_var.get().strip()
+        except Exception:
+            model = ""
+        internet = False
+        try:
+            internet = bool(self.internet_var.get())
+        except Exception:
+            pass
+        files = False
+        try:
+            files = bool(self.file_access_var.get())
+        except Exception:
+            pass
+        lines = [
+            "وضعیت برنامه:",
+            "- مرحله: %s" % stage_status_text(stage),
+            "- مدل فعلی: %s" % (model or "-"),
+            "- AI آنلاین: %s" % ("فعال" if online.get("use_online") else "غیرفعال"),
+            "- سرویس‌های آنلاین آماده: %d" % len(providers),
+            "- دسترسی اینترنت: %s" % ("فعال" if internet else "غیرفعال"),
+            "- دسترسی فایل: %s" % ("فعال" if files else "غیرفعال"),
+            "- پوشهٔ کاری: %s" % self.work_dir(),
+            "- در حال اجرا: %s" % ("بله" if getattr(self, "busy", False) else "خیر"),
+        ]
+        return "\n".join(lines)
+
+    def _control_app(self, call, cancel):
+        """Run one control_app action from the chat. Returns (ok, message)."""
+        call = call if isinstance(call, dict) else {}
+        action = str(call.get("action") or "").strip().lower()
+        value = str(call.get("value") or "").strip()
+        low = value.lower()
+        online = getattr(self, "online_config", None) or {}
+        if action == "status":
+            text = self._run_on_ui(self._app_status_text)
+            return True, text or self._app_status_text()
+        if action == "models":
+            choices = online_model_choices(online)
+            local = list(getattr(self, "_local_models", []) or [])
+            lines = ["مدل‌های آماده:"]
+            lines += ["- " + c for c in choices]
+            lines += ["- " + m for m in local]
+            if len(lines) == 1:
+                lines.append("- هیچ مدلی تنظیم نشده است.")
+            return True, "\n".join(lines)
+        if action == "select_model":
+            if not value:
+                return False, "[خطا: نام مدل یا سرویس (value) داده نشده است.]"
+            if getattr(self, "busy", False):
+                return False, "[خطا: هنگام اجرای کار نمی‌توان مدل را عوض کرد.]"
+            provider = find_online_choice(online, value)
+            if provider is None:
+                key = low[len(ONLINE_MODEL_PREFIX):].strip() if low.startswith(ONLINE_MODEL_PREFIX) else low
+                for p in enabled_online_providers(online):
+                    p_name = strip_bidi_marks(str(p.get("name") or "")).strip().lower()
+                    p_model = str(p.get("model") or "").strip().lower()
+                    if key in (p_name, p_model) or key == ("%s / %s" % (p_name, p_model)):
+                        provider = p
+                        break
+            if provider is not None:
+                def apply_online(p=provider):
+                    try:
+                        self._select_online_provider(p)
+                    except Exception:
+                        pass
+                    return True
+                self._run_on_ui(apply_online)
+                return True, "مدل آنلاین انتخاب شد: %s" % online_model_label(provider)
+            local_models = list(getattr(self, "_local_models", []) or [])
+            match = next((m for m in local_models if m.lower() == low), None)
+            if match is None:
+                match = next((m for m in local_models if low in m.lower()), None)
+            if match is None:
+                return False, "[خطا: مدل «%s» پیدا نشد. از action=models فهرست را ببین.]" % value
+            def apply_local():
+                self.model_var.set(match)
+                self._on_model_selected()
+                return True
+            self._run_on_ui(apply_local)
+            return True, "مدل محلی انتخاب شد: %s" % match
+        if action in ("set_internet", "set_files", "show_steps"):
+            truthy = ("true", "1", "on", "yes", "فعال", "روشن")
+            falsy = ("false", "0", "off", "no", "غیرفعال", "خاموش")
+            if low not in truthy + falsy:
+                return False, "[خطا: مقدار value باید true یا false باشد.]"
+            enable = low in truthy
+            if action == "show_steps":
+                def apply_steps():
+                    self.steps_var.set(enable)
+                    self._toggle_steps()
+                    return True
+                self._run_on_ui(apply_steps)
+                return True, "نمایش مراحل %s شد." % ("روشن" if enable else "خاموش")
+            if getattr(self, "busy", False):
+                return False, "[خطا: هنگام اجرای کار دسترسی را عوض نکن.]"
+            if not self._ask_approval("control_app", "دسترسی", call, cancel):
+                return False, "[خطا: دسترسی تغییر نکرد؛ کاربر اجازه نداد.]"
+            if action == "set_internet":
+                def apply_internet():
+                    self.internet_var.set(enable)
+                    self._set_internet_permission(enable)
+                    return True
+                self._run_on_ui(apply_internet)
+                return True, "دسترسی اینترنت %s شد." % ("فعال" if enable else "غیرفعال")
+            def apply_files():
+                self.file_access_var.set(enable)
+                self._on_toggle_file_access()
+                return True
+            self._run_on_ui(apply_files)
+            return True, "دسترسی فایل %s شد." % ("فعال" if enable else "غیرفعال")
+        if action in (
+            "open_online_settings", "open_skills", "open_user_info",
+            "open_mt5_settings",
+        ):
+            funcs = {
+                "open_online_settings": self.open_online_settings,
+                "open_skills": self.open_skills_dialog,
+                "open_user_info": self.open_user_info_dialog,
+                "open_mt5_settings": self.open_mt5_settings,
+            }
+            names = {
+                "open_online_settings": "تنظیمات AI آنلاین",
+                "open_skills": "مهارت‌ها",
+                "open_user_info": "اطلاعات کاربر",
+                "open_mt5_settings": "تنظیمات MetaTrader 5",
+            }
+            self._run_on_ui(funcs[action])
+            return True, "پنجره باز شد: %s" % names[action]
+        if action == "new_chat":
+            folder = value or self.work_dir()
+            if not os.path.isdir(folder):
+                return False, "[خطا: پوشه پیدا نشد: %s]" % folder
+            if getattr(self, "busy", False):
+                return False, "[خطا: هنگام اجرای کار گفتگوی جدید باز نکن.]"
+            self._run_on_ui(lambda: self._start_new_chat(folder))
+            return True, "گفتگوی جدید با پوشهٔ کاری %s ساخته شد." % folder
+        return False, "[خطا: کار control_app نامعتبر است: %s]" % (action or "-")
+
     def _ensure_suggestions(self, answer, model, online, cancel):
         """Guarantee a labeled suggestions block at the end of an answer."""
         if not answer or "پیشنهادهای بعدی:" in answer:
@@ -11247,7 +11933,7 @@ class EditorApp:
         return str(answer).rstrip() + "\n\n" + suggestion_text
 
     def _run_direct(self, msg, model, online, cancel, history=None, use_file=False, use_web=False, image=None):
-        self.root.after(0, lambda: self._set_status("در حال پاسخ مستقیم...", "#cc7a00"))
+        self.root.after(0, lambda: self._set_stage(1, "پاسخ مستقیم..."))
         self.root.after(0, self.clear_steps)
         self.root.after(
             0,
@@ -11272,10 +11958,10 @@ class EditorApp:
             self._add_history("assistant", answer)
         close(final=answer or "[پاسخ خالی]")
         self.root.after(0, lambda: self.append_step("انجام شد: پاسخ مستقیم", "done"))
-        self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
+        self.root.after(0, lambda: self._set_stage(5, "انجام شد"))
 
     def _run_steps(self, msg, model, online, cancel, history=None, use_file=False, use_web=False, image=None):
-        self.root.after(0, lambda: self._set_status("در حال تحلیل و برنامه‌ریزی...", "#cc7a00"))
+        self.root.after(0, lambda: self._set_stage(1, "تحلیل و برنامه‌ریزی"))
         self.root.after(0, self.clear_steps)
         self.root.after(
             0, lambda: self.append_step("در حال تحلیل سوال و ساختن مراحل...", "running")
@@ -11318,8 +12004,8 @@ class EditorApp:
                 break
             self.root.after(
                 0,
-                lambda i=i, total=total: self._set_status(
-                    "در حال اجرای مرحله %d از %d..." % (i, total), "#cc7a00"
+                lambda i=i, total=total: self._set_stage(
+                    3, "اجرای مرحله %d از %d" % (i, total)
                 ),
             )
             self.root.after(
@@ -11362,7 +12048,7 @@ class EditorApp:
             )
             self.root.after(0, lambda: self.append_step("متوقف شد", "error"))
         else:
-            self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
+            self.root.after(0, lambda: self._set_stage(5, "انجام شد"))
 
     def _finish_task(self):
         self._persist_last_used_provider()
