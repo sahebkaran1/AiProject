@@ -19,6 +19,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -41,6 +42,9 @@ COMMAND_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "com
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 SKILLS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills_config.json")
 USER_INFO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_info.txt")
+MT5_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5_config.json")
+MT5_BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5_backups")
+MT5_RUN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mt5_runs")
 ONLINE_TIMEOUT = 45
 ONLINE_FREE_TIMEOUT = 12
 ONLINE_TOTAL_TIMEOUT = 100
@@ -70,7 +74,15 @@ FILE_TOOL_SYSTEM = (
     "winget_install (package و source و timeout)، "
     "winget_uninstall (package و timeout)، "
     "list_skills (query)، write_skill (name و content و enabled)، "
-    "set_skill_enabled (name و enabled)، ask_user (question)، save_user_info (text). هر بار فقط یک ابزار را صدا بزن. "
+    "set_skill_enabled (name و enabled)، ask_user (question و options اختیاری)، save_user_info (text)، "
+    "mt5_status (بدون آرگومان)، open_mt5 (بدون آرگومان)، open_metaeditor (path)، "
+    "list_mt5_files (path و recursive و ext)، read_mt5_file (path)، write_mt5_file (path و content)، "
+    "edit_mt5_file (path و old و new)، compile_mql5 (path)، "
+    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout). "
+    "هر بار فقط یک ابزار را صدا بزن. "
+    "برای کار با متاتریدر ۵ و کدنویسی MQL5 از ابزارهای mt5 استفاده کن؛ "
+    "ابتدا با mt5_status مسیر نصب و پوشهٔ MQL5 را ببین، مسیر فایل‌ها را نسبت به پوشهٔ MQL5 بنویس "
+    "(مثلاً Experts\\MyEA.mq5)، بعد از تغییر با compile_mql5 کامپایل کن و برای بک‌تست از run_mt5_backtest استفاده کن. "
     "برای جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای مهارت استفاده کن؛ "
     "پوشهٔ skills همیشه با این ابزارها در دسترس است. "
     "برای ذخیرهٔ اطلاعات کاربر (نام، ترجیحات، واقعیت‌ها) از save_user_info استفاده کن. "
@@ -117,6 +129,9 @@ TOOL_NAMES = (
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
     "list_skills", "write_skill", "set_skill_enabled", "ask_user", "save_user_info",
+    "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
+    "read_mt5_file", "write_mt5_file", "edit_mt5_file", "compile_mql5",
+    "run_mt5_backtest",
 )
 ALT_TOOL_RE = re.compile(
     r"\[\[(%s)\]\](.*?)\[\[/\1\]\]" % "|".join(TOOL_NAMES), re.S | re.I
@@ -128,7 +143,11 @@ ARG_NAME = {
     "open_path": "target", "run_command": "command", "winget_install": "package",
     "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
     "set_skill_enabled": "name", "ask_user": "question",
-    "save_user_info": "text",
+    "save_user_info": "text", "mt5_status": "", "open_mt5": "",
+    "open_metaeditor": "path", "list_mt5_files": "path",
+    "read_mt5_file": "path", "write_mt5_file": "path",
+    "edit_mt5_file": "path", "compile_mql5": "path",
+    "run_mt5_backtest": "expert",
 }
 
 WEB_TOOL_SYSTEM = (
@@ -153,6 +172,10 @@ WEB_TOOL_SYSTEM = (
 ASK_USER_GUIDE = (
     "اگر برای انجام درست کار به اطلاعات بیشتری از کاربر نیاز داری یا ابهام مهمی هست، "
     "از ابزار ask_user استفاده کن و سؤال کوتاه و روشن بپرس. "
+    "اگر پاسخ چند گزینهٔ مشخص دارد، گزینه‌ها را در فیلد options به صورت فهرست ۲ تا ۸ گزینهٔ کوتاه بده "
+    '(مثلاً options: ["رایانه", "آرایشگری", "رانندگی"])؛ '
+    "گزینهٔ «توضیح کاربر» را خودت اضافه نکن، برنامه آن را برای پاسخ آزاد کاربر اضافه می‌کند. "
+    "سؤال و گزینه‌ها در خود چت نمایش داده می‌شوند و کاربر با کلیک روی گزینه یا نوشتن پاسخ در کادر پایین جواب می‌دهد؛ گزینهٔ «توضیح کاربر» هم برای پاسخ آزاد در همان حباب پرسش هست. "
     "بعد از گرفتن پاسخ کاربر، کار را از همان جا ادامه بده. "
     "برای پرسش‌های سادهٔ معمولی می‌توانی در پاسخ نهایی هم از کاربر بپرسی. "
     "فقط چیزی را بپرس که برای انجام کار لازم است و سؤال را به فارسی و محترمانه بنویس."
@@ -163,6 +186,11 @@ ASK_TOOL_SYSTEM = (
     "[[FILE_TOOL]]\n"
     '{"tool": "ask_user", "question": "سؤال کوتاه و روشن"}\n'
     "[[/FILE_TOOL]]\n"
+    "اگر سؤال چند گزینه‌ای است، فیلد options را با فهرست گزینه‌ها اضافه کن؛ مثلاً:\n"
+    "[[FILE_TOOL]]\n"
+    '{"tool": "ask_user", "question": "چه تخصصی داری؟", "options": ["رایانه", "آرایشگری", "رانندگی"]}\n'
+    "[[/FILE_TOOL]]\n"
+    "گزینهٔ «توضیح کاربر» را در options ننویس؛ برنامه خودش گزینهٔ پاسخ آزاد را اضافه می‌کند.\n"
     + ASK_USER_GUIDE
 )
 
@@ -190,10 +218,30 @@ TOOL_LABELS = {
     "set_skill_enabled": "فعال یا غیرفعال کردن مهارت",
     "ask_user": "پرسیدن سؤال از کاربر",
     "save_user_info": "ذخیرهٔ اطلاعات کاربر",
+    "mt5_status": "بررسی وضعیت متاتریدر ۵",
+    "open_mt5": "باز کردن متاتریدر ۵",
+    "open_metaeditor": "باز کردن MetaEditor",
+    "list_mt5_files": "دیدن فایل‌های MQL5",
+    "read_mt5_file": "خواندن فایل MQL5",
+    "write_mt5_file": "نوشتن فایل MQL5",
+    "edit_mt5_file": "ویرایش فایل MQL5",
+    "compile_mql5": "کامپایل کد MQL5",
+    "run_mt5_backtest": "اجرای بک‌تست متاتریدر ۵",
 }
 
 # Tool that only asks the user something; always available, no file/web access needed.
 ASK_TOOLS = ("ask_user",)
+
+# MetaTrader 5 tools (MQL5 files, compile, backtest, terminal). They need file access.
+MT5_TOOLS = (
+    "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
+    "read_mt5_file", "write_mt5_file", "edit_mt5_file", "compile_mql5",
+    "run_mt5_backtest",
+)
+MT5_ACTION_TOOLS = (
+    "open_mt5", "open_metaeditor", "write_mt5_file", "edit_mt5_file",
+    "compile_mql5", "run_mt5_backtest",
+)
 
 # Skill tools work on the app's own skills folder, not the working folder.
 SKILL_TOOLS = ("list_skills", "write_skill", "set_skill_enabled")
@@ -241,6 +289,7 @@ CHAT_ROLE_STYLES = {
     "وب": ("وب", "#ffffff", "#b45309", "#334155", "tool"),
     "دستور": ("دستور", "#ffffff", "#7c3aed", "#334155", "tool"),
     "پرسش": ("پرسش دستیار", "#fffbeb", "#b45309", "#78350f", "tool"),
+    "متاتریدر": ("MetaTrader 5", "#fff7ed", "#c2410c", "#7c2d12", "tool"),
     "سیستم": ("سیستم", "#ffffff", "#475569", "#334155", "tool"),
     "اینترنت": ("اینترنت", "#f0fdf4", "#15803d", "#334155", "tool"),
     "مهارت": ("مهارت", "#faf5ff", "#7c3aed", "#334155", "tool"),
@@ -1098,10 +1147,19 @@ def _prefer_online_provider(online, name, model):
 
 _ONLINE_TOOL_DEFS = {
     "ask_user": (
-        "Ask the user a short, clear question and wait for their answer. "
+        "Ask the user a short, clear question in the chat and wait for their answer. "
         "Use it when you need missing information, a decision, or confirmation before continuing the task. "
+        "If the answer has a small set of clear choices, pass them in options (2 to 8 short strings). "
+        "Do not add a free-text option: the app always adds a «توضیح کاربر» button where the user can type a custom answer. "
         "Write the question in the user's language (Persian).",
-        {"question": "The question to show to the user."},
+        {
+            "question": "The question to show to the user.",
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional 2-8 short answer choices. The app always adds a free-text «توضیح کاربر» option.",
+            },
+        },
         ["question"],
     ),
     "read_file": (
@@ -1207,6 +1265,92 @@ _ONLINE_TOOL_DEFS = {
         {"text": "User information text to save."},
         ["text"],
     ),
+    "mt5_status": (
+        "Check MetaTrader 5 on this computer: install folder, terminal64.exe, "
+        "MetaEditor64.exe, data folder, MQL5 folder and portable mode. "
+        "Call it first when the user asks for MetaTrader 5 / MQL5 / backtest work.",
+        {},
+        [],
+    ),
+    "open_mt5": (
+        "Open the MetaTrader 5 terminal program.",
+        {},
+        [],
+    ),
+    "open_metaeditor": (
+        "Open the MetaEditor program, optionally with an MQL5 source file (.mq5 or .mqh).",
+        {
+            "path": "Optional source file path relative to the MQL5 folder, "
+            "for example Experts\\MyEA.mq5.",
+        },
+        [],
+    ),
+    "list_mt5_files": (
+        "List folders and files inside the MetaTrader 5 MQL5 folder. "
+        "Paths are relative to the MQL5 folder.",
+        {
+            "path": "Optional folder path relative to the MQL5 folder. Default: MQL5 root.",
+            "recursive": "Optional true or false. Default: false.",
+            "ext": "Optional file extension filter, for example mq5 or mqh.",
+        },
+        [],
+    ),
+    "read_mt5_file": (
+        "Read a text file inside the MetaTrader 5 MQL5 folder (for example an MQL5 source file).",
+        {"path": "File path relative to the MQL5 folder, for example Experts\\MyEA.mq5."},
+        ["path"],
+    ),
+    "write_mt5_file": (
+        "Create or replace an MQL5 source file (.mq5 or .mqh) inside the MetaTrader 5 "
+        "MQL5 folder. A backup of an existing file is saved first.",
+        {
+            "path": "File path relative to the MQL5 folder, for example Experts\\MyEA.mq5.",
+            "content": "Full new file content.",
+        },
+        ["path", "content"],
+    ),
+    "edit_mt5_file": (
+        "Replace the first match of old text with new text in an MQL5 source file "
+        "(.mq5 or .mqh) inside the MetaTrader 5 MQL5 folder. A backup is saved first.",
+        {
+            "path": "File path relative to the MQL5 folder, for example Experts\\MyEA.mq5.",
+            "old": "Exact old text to find.",
+            "new": "Replacement text.",
+        },
+        ["path", "old", "new"],
+    ),
+    "compile_mql5": (
+        "Compile an MQL5 source file (.mq5) with MetaEditor64.exe and report errors and "
+        "the resulting .ex5 file. Run it after writing or editing an EA before backtesting.",
+        {
+            "path": "Path to the .mq5 file relative to the MQL5 folder, for example Experts\\MyEA.mq5.",
+            "timeout": "Optional time limit in seconds (1 to 600). Default: 120.",
+        },
+        ["path"],
+    ),
+    "run_mt5_backtest": (
+        "Run a MetaTrader 5 Strategy Tester backtest for a compiled Expert Advisor (.ex5) "
+        "by creating a [Tester] config and starting terminal64.exe /config:<ini>. "
+        "The EA must already be compiled with compile_mql5. Returns the report path and "
+        "a short summary when the report is ready.",
+        {
+            "expert": "Expert Advisor path relative to MQL5\\Experts, for example MyEA or "
+            "Experts\\MyEA.mq5 (the .ex5 must exist).",
+            "symbol": "Trading symbol, for example EURUSD or XAUUSD. Default: EURUSD.",
+            "period": "Timeframe such as M1, M5, M15, H1, H4, D1. Default: H1.",
+            "from": "Start date YYYY.MM.DD. Default: one year ago.",
+            "to": "End date YYYY.MM.DD. Default: today.",
+            "deposit": "Initial deposit. Default: 10000.",
+            "currency": "Deposit currency. Default: USD.",
+            "leverage": "Leverage as 1:100 or 100. Default: 1:100.",
+            "model": "Tick model 0 to 4 (0 every tick, 1 1-minute OHLC, 2 open prices, "
+            "3 math calculations, 4 real ticks). Default: 1.",
+            "optimization": "Optimization mode 0 to 3 (0 disabled). Default: 0.",
+            "criterion": "Optimization criterion 0 to 7. Default: 0.",
+            "timeout": "Time limit in seconds (1 to 3600). Default: 600.",
+        },
+        ["expert"],
+    ),
     "search_web": (
         "Search the web and return a list of results.",
         {"query": "Search words."},
@@ -1241,6 +1385,9 @@ def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=Fals
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
                 "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
+                "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
+                "read_mt5_file", "write_mt5_file", "edit_mt5_file",
+                "compile_mql5", "run_mt5_backtest",
             )
         )
     if use_web:
@@ -1248,6 +1395,14 @@ def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=Fals
     specs = []
     for name in names:
         desc, properties, required = _ONLINE_TOOL_DEFS[name]
+        prop_specs = {}
+        for key, value in properties.items():
+            if isinstance(value, dict):
+                prop = dict(value)
+                prop.setdefault("type", "string")
+                prop_specs[key] = prop
+            else:
+                prop_specs[key] = {"type": "string", "description": value}
         specs.append(
             {
                 "type": "function",
@@ -1256,10 +1411,7 @@ def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=Fals
                     "description": desc,
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            k: {"type": "string", "description": v}
-                            for k, v in properties.items()
-                        },
+                        "properties": prop_specs,
                         "required": list(required),
                     },
                 },
@@ -1852,6 +2004,51 @@ def approval_detail(tool, path, call):
             "نصب" if action == "install" else "حذف"
         )
         return detail
+    if tool in MT5_TOOLS:
+        if tool == "open_mt5":
+            return "برنامهٔ MetaTrader 5 روی این سیستم اجرا می‌شود."
+        if tool == "open_metaeditor":
+            raw = str(call.get("path") or "").strip()
+            detail = "برنامهٔ MetaEditor باز می‌شود."
+            if raw:
+                detail += "\nفایل MQL5: " + _preview_text(raw, 600)
+            return detail
+        if tool == "write_mt5_file":
+            content = call.get("content")
+            content = "" if content is None else str(content)
+            detail = "فایل داخل پوشهٔ MQL5 نوشته یا جایگزین می‌شود.\nحجم محتوا: %d کاراکتر" % len(content)
+            if content.strip():
+                detail += "\nپیش‌نمایش محتوا:\n" + _preview_text(content)
+            return detail
+        if tool == "edit_mt5_file":
+            old = str(call.get("old") or "")
+            new = str(call.get("new") or "")
+            detail = "فایل داخل پوشهٔ MQL5 ویرایش می‌شود.\nتغییر متن: %d کاراکتر به %d کاراکتر" % (
+                len(old), len(new)
+            )
+            detail += "\nمتن قدیم (-):\n" + _preview_text(old)
+            detail += "\nمتن جدید (+):\n" + _preview_text(new)
+            return detail
+        if tool == "compile_mql5":
+            raw = str(call.get("path") or "").strip()
+            return (
+                "فایل MQL5 با MetaEditor64.exe کامپایل می‌شود.\nفایل: %s\nمهلت زمانی: %d ثانیه"
+                % (_preview_text(raw, 600), _limit_timeout(
+                    call.get("timeout"), MT5_DEFAULT_COMPILE_TIMEOUT, MT5_MAX_COMPILE_TIMEOUT
+                ))
+            )
+        if tool == "run_mt5_backtest":
+            detail = "بک‌تست MetaTrader 5 اجرا می‌شود.\nاکسپرت: " + _preview_text(
+                str(call.get("expert") or ""), 400
+            )
+            detail += "\nنماد: %s | تایم‌فریم: %s" % (
+                call.get("symbol") or "EURUSD", call.get("period") or "H1"
+            )
+            detail += "\nمهلت زمانی: %d ثانیه" % _limit_timeout(
+                call.get("timeout"), MT5_DEFAULT_BACKTEST_TIMEOUT, MT5_MAX_BACKTEST_TIMEOUT
+            )
+            return detail
+        return "ابزار متاتریدر ۵: %s" % tool
     if tool == "open_path":
         target = _open_target_text(call)
         detail = "هدف: " + _preview_text(target, 600)
@@ -3299,6 +3496,1261 @@ def open_target(call, base_dir, log_path=None):
     return finish(False, "[خطا: فایل یا برنامه پیدا نشد: %s]" % target)
 
 
+# ---------- MetaTrader 5 (MT5) / MQL5 tools ----------
+# The MT5 tools work with an installed MetaTrader 5 terminal, its bundled
+# MetaEditor compiler, and the MQL5 folder of its data directory. Paths given
+# to the tools are relative to the MQL5 folder (for example
+# "Experts\MyEA.mq5") and can never leave that folder.
+
+MT5_CONFIG_KEYS = ("terminal_dir", "data_dir", "mql5_dir")
+MT5_EXE_NAMES = ("terminal64.exe", "terminal.exe")
+MT5_EDITOR_NAMES = ("metaeditor64.exe", "metaeditor.exe")
+MT5_TESTER_NAMES = ("metatester64.exe", "metatester.exe")
+MT5_WRITE_EXTS = (".mq5", ".mqh")
+MT5_READ_MAX_BYTES = 500000
+MT5_MAX_LIST_FILES = 400
+MT5_DEFAULT_COMPILE_TIMEOUT = 120
+MT5_MAX_COMPILE_TIMEOUT = 600
+MT5_DEFAULT_BACKTEST_TIMEOUT = 600
+MT5_MAX_BACKTEST_TIMEOUT = 3600
+MT5_MAX_REPORT_BYTES = 2000000
+MT5_PERIODS = (
+    "M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20",
+    "M30", "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN1",
+)
+
+
+def load_mt5_config():
+    """Read the MT5 folder settings saved from the settings dialog."""
+    data = _read_json(MT5_CONFIG_PATH, {})
+    if not isinstance(data, dict):
+        data = {}
+    out = {}
+    for key in MT5_CONFIG_KEYS:
+        value = data.get(key)
+        out[key] = str(value).strip() if isinstance(value, str) else ""
+    return out
+
+
+def save_mt5_config(config):
+    """Save MT5 folder settings. Empty values mean auto detection."""
+    data = {}
+    for key in MT5_CONFIG_KEYS:
+        value = (config or {}).get(key)
+        data[key] = str(value).strip() if value is not None else ""
+    try:
+        os.makedirs(os.path.dirname(MT5_CONFIG_PATH), exist_ok=True)
+    except OSError:
+        pass
+    return _write_json(MT5_CONFIG_PATH, data)
+
+
+def _mt5_norm_dir(path):
+    text = str(path or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    text = os.path.expandvars(os.path.expanduser(text))
+    return os.path.normpath(os.path.abspath(text))
+
+
+def _mt5_path_key(path):
+    if not path:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+    except (OSError, ValueError):
+        return str(path).lower()
+
+
+def _mt5_find_file(directory, names):
+    """Find one file in a folder, matching the name case-insensitively."""
+    if not directory or not os.path.isdir(directory):
+        return ""
+    for name in names:
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate):
+            return candidate
+    try:
+        entries = {entry.lower(): entry for entry in os.listdir(directory)}
+    except OSError:
+        return ""
+    for name in names:
+        actual = entries.get(name.lower())
+        if actual:
+            candidate = os.path.join(directory, actual)
+            if os.path.isfile(candidate):
+                return candidate
+    return ""
+
+
+def _mt5_is_terminal_dir(directory):
+    if not directory or not os.path.isdir(directory):
+        return False
+    return bool(_mt5_find_file(directory, MT5_EXE_NAMES))
+
+
+def _mt5_read_origin(instance_dir):
+    """Read the install path saved by MT5 in origin.txt (usually UTF-16 LE)."""
+    path = os.path.join(instance_dir, "origin.txt")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(4096)
+    except OSError:
+        return ""
+    if raw.startswith(b"\xff\xfe"):
+        text = raw[2:].decode("utf-16-le", errors="ignore")
+    elif raw.startswith(b"\xfe\xff"):
+        text = raw[2:].decode("utf-16-be", errors="ignore")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-16", errors="ignore")
+    return text.replace("\x00", "").strip().strip('"').strip("'")
+
+
+def _mt5_origin_entries(origins_dir):
+    """Return [(instance_dir, install_dir), ...] from MetaQuotes origin files."""
+    entries = []
+    if not origins_dir or not os.path.isdir(origins_dir):
+        return entries
+    try:
+        names = sorted(os.listdir(origins_dir))
+    except OSError:
+        return entries
+    for name in names[:300]:
+        instance = os.path.join(origins_dir, name)
+        if not os.path.isdir(instance):
+            continue
+        target = _mt5_read_origin(instance)
+        if target:
+            entries.append((_mt5_norm_dir(instance), target))
+    return entries
+
+
+def _mt5_auto_candidates(env, appdata_dir, origin_entries, search_dirs):
+    """Return [(folder, source), ...] of possible MT5 install folders."""
+    candidates = []
+    seen = set()
+
+    def add(path, source):
+        norm = _mt5_norm_dir(path)
+        if not norm:
+            return
+        key = _mt5_path_key(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append((norm, source))
+
+    if appdata_dir:
+        add(os.path.join(appdata_dir, "MetaTrader 5"), "appdata")
+        add(os.path.join(appdata_dir, "Alpari_MT5"), "appdata")
+    for _, target in origin_entries:
+        add(target, "origin.txt")
+    if appdata_dir and os.path.isdir(appdata_dir):
+        try:
+            for name in sorted(os.listdir(appdata_dir))[:200]:
+                child = os.path.join(appdata_dir, name)
+                if name.lower() == "metaquotes":
+                    continue
+                if os.path.isdir(child):
+                    add(child, "appdata")
+        except OSError:
+            pass
+    if search_dirs is None:
+        search_dirs = []
+        for key in ("ProgramFiles", "ProgramFiles(x86)"):
+            value = env.get(key)
+            if value:
+                search_dirs.append(value)
+        local = env.get("LOCALAPPDATA")
+        if local:
+            search_dirs.append(os.path.join(local, "Programs"))
+    for root in search_dirs or []:
+        root = _mt5_norm_dir(root)
+        if not root or not os.path.isdir(root):
+            continue
+        add(root, "scan")
+        try:
+            names = sorted(os.listdir(root))[:150]
+        except OSError:
+            continue
+        for name in names:
+            child = os.path.join(root, name)
+            if os.path.isdir(child):
+                add(child, "scan")
+    return candidates
+
+
+def detect_mt5(config=None, env=None, appdata_dir=None, origins_dir=None, search_dirs=None):
+    """Find the MT5 terminal, MetaEditor, data folder and MQL5 folder.
+
+    Order: explicit config, then environment variables (MT5_TERMINAL_DIR,
+    MT5_PATH), then known AppData folders, origin.txt mappings, and a shallow
+    scan of the configured/standard program folders.
+    """
+    cfg = load_mt5_config() if config is None else dict(config or {})
+    env = os.environ if env is None else env
+    if appdata_dir is None:
+        appdata_dir = env.get("APPDATA") or ""
+    if origins_dir is None:
+        origins_dir = (
+            os.path.join(appdata_dir, "MetaQuotes", "Terminal") if appdata_dir else ""
+        )
+    origin_entries = _mt5_origin_entries(origins_dir)
+    auto = _mt5_auto_candidates(env, appdata_dir, origin_entries, search_dirs)
+
+    cfg_terminal = _mt5_norm_dir(cfg.get("terminal_dir"))
+    cfg_data = _mt5_norm_dir(cfg.get("data_dir"))
+    cfg_mql5 = _mt5_norm_dir(cfg.get("mql5_dir"))
+    terminal_dir = ""
+    source = ""
+    if cfg_terminal:
+        terminal_dir, source = cfg_terminal, "config"
+    else:
+        env_value = (
+            env.get("MT5_TERMINAL_DIR")
+            or env.get("MT5_PATH")
+            or env.get("MT5_DIR")
+            or ""
+        )
+        if env_value:
+            value = _mt5_norm_dir(env_value)
+            if os.path.isfile(value) or os.path.basename(value).lower() in (
+                MT5_EXE_NAMES + MT5_EDITOR_NAMES
+            ):
+                value = os.path.dirname(value)
+            terminal_dir, source = value, "env"
+        elif cfg_mql5 or cfg_data:
+            base = cfg_mql5 or cfg_data
+            if os.path.basename(base.rstrip("\\/")).lower() == "mql5":
+                base = os.path.dirname(base)
+            terminal_dir, source = _mt5_norm_dir(base), "config"
+        else:
+            for candidate, cand_source in auto:
+                if _mt5_is_terminal_dir(candidate):
+                    terminal_dir, source = candidate, cand_source
+                    break
+
+    terminal_exe = _mt5_find_file(terminal_dir, MT5_EXE_NAMES)
+    metaeditor_exe = _mt5_find_file(terminal_dir, MT5_EDITOR_NAMES)
+    tester_exe = _mt5_find_file(terminal_dir, MT5_TESTER_NAMES)
+
+    data_dir = cfg_data
+    mql5_dir = cfg_mql5
+    if data_dir and not mql5_dir:
+        if os.path.basename(data_dir.rstrip("\\/")).lower() == "mql5":
+            mql5_dir = data_dir
+            data_dir = os.path.dirname(data_dir)
+        else:
+            mql5_dir = os.path.join(data_dir, "MQL5")
+    if not data_dir and mql5_dir:
+        if os.path.basename(mql5_dir.rstrip("\\/")).lower() == "mql5":
+            data_dir = os.path.dirname(mql5_dir)
+        else:
+            data_dir = mql5_dir
+    if not data_dir and terminal_dir:
+        mapped = ""
+        for instance, target in origin_entries:
+            if _mt5_path_key(target) == _mt5_path_key(terminal_dir):
+                if os.path.isdir(os.path.join(instance, "MQL5")):
+                    mapped = instance
+                    break
+                if os.path.isdir(instance) and not mapped:
+                    mapped = instance
+        if mapped:
+            data_dir = mapped
+        else:
+            # Portable installs keep MQL5 next to terminal64.exe.
+            data_dir = terminal_dir
+    if data_dir and not mql5_dir:
+        mql5_dir = os.path.join(data_dir, "MQL5")
+
+    return {
+        "found": bool(terminal_exe),
+        "source": source,
+        "terminal_dir": terminal_dir,
+        "terminal": terminal_exe,
+        "metaeditor": metaeditor_exe,
+        "tester": tester_exe,
+        "data_dir": data_dir,
+        "mql5_dir": mql5_dir,
+        "mql5_ok": bool(mql5_dir and os.path.isdir(mql5_dir)),
+        "portable": bool(
+            terminal_dir
+            and data_dir
+            and _mt5_path_key(terminal_dir) == _mt5_path_key(data_dir)
+        ),
+    }
+
+
+def mt5_status_text(info=None):
+    """Human-readable Persian status of the detected MT5 installation."""
+    info = info if info is not None else detect_mt5()
+    if not info.get("terminal_dir"):
+        return (
+            "وضعیت MetaTrader 5: پیدا نشد.\n"
+            "MetaTrader 5 را نصب و یک بار باز کن، یا از منوی «تنظیمات MetaTrader 5» "
+            "پوشهٔ نصب (و در صورت نیاز پوشهٔ MQL5) را معرفی کن. "
+            "متغیر محیطی MT5_TERMINAL_DIR هم پشتیبانی می‌شود."
+        )
+    source_names = {
+        "config": "تنظیمات ذخیره‌شده",
+        "env": "متغیر محیطی",
+        "appdata": "AppData",
+        "origin.txt": "origin.txt",
+        "scan": "جست‌وجوی خودکار",
+    }
+    lines = [
+        "وضعیت MetaTrader 5: %s" % (
+            "پیدا شد" if info.get("found") else "ترمینال پیدا نشد"
+        ),
+        "منبع: %s" % source_names.get(info.get("source"), info.get("source") or "-"),
+        "پوشهٔ نصب: %s" % (info.get("terminal_dir") or "-"),
+        "ترمینال (terminal64.exe): %s" % (info.get("terminal") or "پیدا نشد"),
+        "MetaEditor (metaeditor64.exe): %s" % (info.get("metaeditor") or "پیدا نشد"),
+        "پوشهٔ داده: %s" % (info.get("data_dir") or "-"),
+        "پوشهٔ MQL5: %s%s" % (
+            info.get("mql5_dir") or "-",
+            "" if info.get("mql5_ok") else " (پیدا نشد)",
+        ),
+        "حالت portable: %s" % ("بله" if info.get("portable") else "خیر"),
+        "فایل تنظیمات: %s" % MT5_CONFIG_PATH,
+    ]
+    if not info.get("mql5_ok"):
+        lines.append(
+            "پوشهٔ MQL5 پیدا نشد؛ یک بار متاتریدر را باز کن تا پوشهٔ داده ساخته شود "
+            "یا از «تنظیمات MetaTrader 5» مسیر MQL5 را دستی وارد کن."
+        )
+    elif not info.get("metaeditor"):
+        lines.append("MetaEditor64.exe پیدا نشد؛ کامپایل MQL5 در دسترس نیست.")
+    return "\n".join(lines)
+
+
+def _mt5_require_mql5(info):
+    mql5_dir = (info or {}).get("mql5_dir") or ""
+    if not mql5_dir or not os.path.isdir(mql5_dir):
+        return "", (
+            "[خطا: پوشهٔ MQL5 پیدا نشد. متاتریدر ۵ را یک بار باز کن یا از منوی "
+            "«تنظیمات MetaTrader 5» مسیر MQL5 را تنظیم کن.]"
+        )
+    return os.path.normpath(mql5_dir), None
+
+
+def _mt5_resolve_path(raw_path, mql5_dir, allow_root=False):
+    """Resolve a path relative to MQL5 and make sure it stays inside it."""
+    raw = str(raw_path or "").strip().strip('"').strip("'")
+    if not raw:
+        if allow_root:
+            return os.path.normpath(mql5_dir), None
+        return "", "[خطا: مسیر فایل داده نشده است.]"
+    if "\x00" in raw or any(ord(ch) < 32 for ch in raw):
+        return "", "[خطا: مسیر فایل کاراکتر غیرمجاز دارد.]"
+    text = os.path.expandvars(os.path.expanduser(raw))
+    drive, _ = os.path.splitdrive(text)
+    if not os.path.isabs(text) and not drive:
+        parts = [p for p in re.split(r"[\\/]+", text) if p not in ("", ".")]
+        if parts and parts[0].lower() == "mql5":
+            parts = parts[1:]
+        if not parts:
+            if allow_root:
+                path = mql5_dir
+            else:
+                return "", "[خطا: مسیر فایل داده نشده است.]"
+        else:
+            path = os.path.join(mql5_dir, *parts)
+    else:
+        path = text
+    path = os.path.normpath(os.path.abspath(path))
+    if not _is_inside(path, mql5_dir):
+        return "", "[خطا: مسیر باید داخل پوشهٔ MQL5 باشد (%s): %s]" % (mql5_dir, path)
+    if not allow_root and _real_path(path) == _real_path(mql5_dir):
+        return "", "[خطا: مسیر باید یک فایل داخل پوشهٔ MQL5 باشد.]"
+    return path, None
+
+
+def _mt5_write_ext_error(path):
+    if os.path.splitext(path)[1].lower() not in MT5_WRITE_EXTS:
+        return (
+            "[خطا: نوشتن یا ویرایش فقط برای فایل‌های .mq5 و .mqh مجاز است: %s]"
+            % path
+        )
+    return None
+
+
+def _mt5_decode_bytes(raw):
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le", errors="replace"), "utf-16-le"
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", errors="replace"), "utf-16-be"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace"), "utf-8-sig"
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("cp1256"), "cp1256"
+        except UnicodeDecodeError:
+            return raw.decode("latin-1"), "latin-1"
+
+
+def _mt5_encode_text(text, encoding):
+    if encoding == "utf-16-le":
+        return b"\xff\xfe" + text.encode("utf-16-le")
+    if encoding == "utf-16-be":
+        return b"\xfe\xff" + text.encode("utf-16-be")
+    if encoding == "utf-8-sig":
+        return b"\xef\xbb\xbf" + text.encode("utf-8")
+    if encoding in ("cp1256", "latin-1"):
+        return text.encode(encoding, errors="replace")
+    return text.encode("utf-8")
+
+
+def _mt5_read_text_auto(path, max_bytes=None, allow_binary=False):
+    """Read a text file and return (text, encoding). Raises OSError/ValueError."""
+    if max_bytes is not None and os.path.getsize(path) > max_bytes:
+        raise ValueError("فایل بزرگ‌تر از حد مجاز است.")
+    with open(path, "rb") as f:
+        raw = f.read()
+    text, encoding = _mt5_decode_bytes(raw)
+    if not allow_binary and "\x00" in text:
+        raise ValueError("این فایل متنی نیست.")
+    return text, encoding
+
+
+def _mt5_atomic_write(path, data):
+    """Write bytes to a temporary file in the same folder, then replace."""
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mt5tmp_", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _mt5_backup_file(path):
+    """Copy an existing MQL5 file into MT5_BACKUP_DIR before changing it."""
+    if not os.path.isfile(path):
+        return ""
+    os.makedirs(MT5_BACKUP_DIR, exist_ok=True)
+    with open(path, "rb") as f:
+        raw = f.read()
+    name = "%d_%s" % (time.time_ns(), os.path.basename(path))
+    backup_path = os.path.join(MT5_BACKUP_DIR, name)
+    with open(backup_path, "wb") as f:
+        f.write(raw)
+    return backup_path
+
+
+def _mt5_bool(value, default=False):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = strip_bidi_marks(str(value)).strip().lower()
+    if not text:
+        return default
+    if text in ("1", "true", "yes", "y", "on", "بله", "آره", "درست", "روشن", "فعال"):
+        return True
+    if text in ("0", "false", "no", "n", "off", "خیر", "نه", "غلط", "خاموش", "غیرفعال"):
+        return False
+    return default
+
+
+def _mt5_list_files(raw_path, recursive, ext, mql5_dir):
+    root, err = _mt5_resolve_path(raw_path, mql5_dir, allow_root=True)
+    if err:
+        return False, err
+    if not os.path.exists(root):
+        return False, "[خطا: پوشه پیدا نشد: %s]" % root
+    if not os.path.isdir(root):
+        return False, "[خطا: این مسیر پوشه نیست: %s]" % root
+    exts = []
+    if ext is not None:
+        for token in re.split(r"[,;\s]+", str(ext).strip().lower()):
+            if not token:
+                continue
+            exts.append(token if token.startswith(".") else "." + token)
+
+    def file_ok(name):
+        return not exts or os.path.splitext(name)[1].lower() in exts
+
+    lines = []
+    truncated = False
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if not os.path.islink(os.path.join(dirpath, name))
+                and _is_inside(os.path.join(dirpath, name), mql5_dir)
+            )
+            for name in sorted(filenames):
+                full = os.path.join(dirpath, name)
+                if not _is_inside(full, mql5_dir) or not file_ok(name):
+                    continue
+                lines.append(os.path.relpath(full, mql5_dir))
+                if len(lines) >= MT5_MAX_LIST_FILES:
+                    truncated = True
+                    break
+            if truncated:
+                break
+    else:
+        try:
+            names = sorted(os.listdir(root))
+        except OSError as exc:
+            return False, "[خطا: خواندن پوشه ناموفق بود: %s]" % exc
+        for name in names:
+            full = os.path.join(root, name)
+            if os.path.isdir(full):
+                if not _is_inside(full, mql5_dir):
+                    continue
+                lines.append(os.path.relpath(full, mql5_dir).rstrip("\\/") + "/")
+            elif file_ok(name):
+                if not _is_inside(full, mql5_dir):
+                    continue
+                lines.append(os.path.relpath(full, mql5_dir))
+            if len(lines) >= MT5_MAX_LIST_FILES:
+                truncated = True
+                break
+    body = "\n".join(lines) or "(خالی)"
+    if truncated:
+        body += "\n... (فهرست کامل نمایش داده نشد)"
+    return True, "فایل‌های MQL5 در %s:\n%s" % (root, body)
+
+
+def _mt5_read_file(raw_path, mql5_dir):
+    path, err = _mt5_resolve_path(raw_path, mql5_dir, allow_root=False)
+    if err:
+        return False, err
+    if not os.path.isfile(path):
+        return False, "[خطا: فایل پیدا نشد: %s]" % path
+    try:
+        text, _ = _mt5_read_text_auto(path, max_bytes=MT5_READ_MAX_BYTES)
+    except (OSError, ValueError) as exc:
+        return False, "[خطا: %s]" % exc
+    clipped = False
+    if len(text) > MAX_READ_CHARS:
+        text = text[:MAX_READ_CHARS]
+        clipped = True
+    note = "\n[متن طولانی بود؛ فقط بخش اول آورده شد.]" if clipped else ""
+    return True, "محتوای فایل MQL5 %s:\n%s%s" % (path, text, note)
+
+
+def _mt5_write_file(call, mql5_dir):
+    if "content" not in call:
+        return False, "[خطا: محتوای فایل (content) داده نشده است.]"
+    content = call.get("content")
+    content = "" if content is None else str(content)
+    if len(content) > MAX_WRITE_CHARS:
+        return False, "[خطا: محتوا بیش از حد طولانی است.]"
+    path, err = _mt5_resolve_path(call.get("path"), mql5_dir, allow_root=False)
+    if err:
+        return False, err
+    err = _mt5_write_ext_error(path)
+    if err:
+        return False, err
+    if os.path.isdir(path):
+        return False, "[خطا: این مسیر یک پوشه است، نه فایل: %s]" % path
+    try:
+        backup_path = _mt5_backup_file(path)
+        _mt5_atomic_write(path, content.encode("utf-8"))
+    except Exception as exc:
+        return False, "[خطا: نوشتن فایل MQL5 ناموفق بود: %s]" % exc
+    msg = "فایل MQL5 نوشته شد: %s (%d کاراکتر)" % (path, len(content))
+    if backup_path:
+        msg += "\nپشتیبان: " + backup_path
+    return True, msg
+
+
+def _mt5_edit_file(call, mql5_dir):
+    old = call.get("old")
+    new = call.get("new")
+    if old is None or new is None:
+        return False, "[خطا: متن قدیمی (old) و متن جدید (new) لازم است.]"
+    old, new = str(old), str(new)
+    if not old:
+        return False, "[خطا: متن قدیمی خالی است.]"
+    path, err = _mt5_resolve_path(call.get("path"), mql5_dir, allow_root=False)
+    if err:
+        return False, err
+    err = _mt5_write_ext_error(path)
+    if err:
+        return False, err
+    if not os.path.isfile(path):
+        return False, "[خطا: فایل پیدا نشد: %s]" % path
+    try:
+        text, encoding = _mt5_read_text_auto(path)
+    except (OSError, ValueError) as exc:
+        return False, "[خطا: خواندن فایل ناموفق بود: %s]" % exc
+    if old not in text:
+        return False, "[خطا: متن قدیمی در فایل پیدا نشد.]"
+    text = text.replace(old, new, 1)
+    try:
+        backup_path = _mt5_backup_file(path)
+        _mt5_atomic_write(path, _mt5_encode_text(text, encoding))
+    except Exception as exc:
+        return False, "[خطا: ویرایش فایل MQL5 ناموفق بود: %s]" % exc
+    msg = "فایل MQL5 ویرایش شد: %s" % path
+    if backup_path:
+        msg += "\nپشتیبان: " + backup_path
+    return True, msg
+
+
+def _mt5_parse_compile_log(text):
+    """Return (errors, warnings, error_lines, has_summary) from a MetaEditor log."""
+    text = str(text or "")
+    errors = warnings = None
+    match = re.search(
+        r"(\d+)\s+errors?\s*,\s*(\d+)\s+warnings?", text, re.I
+    )
+    if not match:
+        match = re.search(
+            r"(\d+)\s+error\(s\)\s*,\s*(\d+)\s+warning\(s\)", text, re.I
+        )
+    if match:
+        errors, warnings = int(match.group(1)), int(match.group(2))
+    error_lines = []
+    for raw_line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith("result:"):
+            continue
+        if re.search(r":\s*error\b", low):
+            error_lines.append(line)
+    has_summary = errors is not None
+    if errors is None:
+        errors = len(error_lines)
+    return errors, warnings or 0, error_lines, has_summary
+
+
+def _mt5_tail(text, limit=1200):
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text
+    return "..." + text[-limit:]
+
+
+def _mt5_run_process(cmd, cwd, timeout, cancel=None, output_path=None):
+    """Run a process and wait, stopping it on timeout or cancel.
+
+    Returns (returncode, timed_out, cancelled). stdout/stderr go to output_path
+    when given, so a chatty process cannot block on a full pipe.
+    """
+    try:
+        timeout = max(1, int(timeout))
+    except (TypeError, ValueError):
+        timeout = 1
+    kwargs = {
+        "cwd": cwd or None,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    log_handle = None
+    if output_path:
+        try:
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            log_handle = open(output_path, "wb")
+            kwargs["stdout"] = log_handle
+            kwargs["stderr"] = subprocess.STDOUT
+        except OSError:
+            log_handle = None
+            kwargs["stdout"] = subprocess.DEVNULL
+            kwargs["stderr"] = subprocess.DEVNULL
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception:
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
+        raise
+    started = time.monotonic()
+    timed_out = False
+    cancelled = False
+    try:
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                break
+            if time.monotonic() - started >= timeout:
+                timed_out = True
+                break
+            time.sleep(0.1)
+        if timed_out or cancelled:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+        else:
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+    finally:
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
+    return proc.returncode, timed_out, cancelled
+
+
+def _mt5_compile_file(call, info, cancel=None):
+    mql5_dir, err = _mt5_require_mql5(info)
+    if err:
+        return False, err
+    editor_exe = info.get("metaeditor") or ""
+    if not editor_exe:
+        return False, (
+            "[خطا: MetaEditor64.exe پیدا نشد. پوشهٔ نصب متاتریدر ۵ را در "
+            "«تنظیمات MetaTrader 5» بررسی کن.]"
+        )
+    path, err = _mt5_resolve_path(call.get("path"), mql5_dir, allow_root=False)
+    if err:
+        return False, err
+    if os.path.splitext(path)[1].lower() != ".mq5":
+        return False, "[خطا: فقط فایل‌های .mq5 کامپایل می‌شوند: %s]" % path
+    if not os.path.isfile(path):
+        return False, "[خطا: فایل پیدا نشد: %s]" % path
+    timeout = _limit_timeout(
+        call.get("timeout"),
+        MT5_DEFAULT_COMPILE_TIMEOUT,
+        MT5_MAX_COMPILE_TIMEOUT,
+    )
+    try:
+        os.makedirs(MT5_RUN_DIR, exist_ok=True)
+    except OSError as exc:
+        return False, "[خطا: ساختن پوشهٔ اجرای MT5 ناموفق بود: %s]" % exc
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(path))[0]) or "mq5"
+    stamp = time.strftime("%Y%m%d_%H%M%S") + "_%d" % (time.time_ns() % 1000000)
+    log_path = os.path.join(MT5_RUN_DIR, "compile_%s_%s.log" % (stem, stamp))
+    out_path = log_path + ".out.txt"
+    cmd = [
+        editor_exe,
+        "/compile:" + path,
+        "/inc:" + mql5_dir,
+        "/log:" + log_path,
+    ]
+    try:
+        rc, timed_out, cancelled = _mt5_run_process(
+            cmd, os.path.dirname(editor_exe), timeout, cancel, out_path
+        )
+    except Exception as exc:
+        return False, "[خطا: اجرای MetaEditor ناموفق بود: %s]" % exc
+    if cancelled:
+        return False, "[خطا: کامپایل لغو شد.]"
+    if timed_out:
+        return False, "[خطا: مهلت کامپایل تمام شد (%d ثانیه).]" % timeout
+    log_text = ""
+    if os.path.isfile(log_path):
+        try:
+            log_text, _ = _mt5_read_text_auto(log_path, max_bytes=MT5_MAX_REPORT_BYTES)
+        except (OSError, ValueError):
+            log_text = ""
+    out_text = ""
+    if os.path.isfile(out_path):
+        try:
+            out_text, _ = _mt5_read_text_auto(out_path, max_bytes=100000)
+        except (OSError, ValueError):
+            out_text = ""
+    errors, warnings, error_lines, has_summary = _mt5_parse_compile_log(log_text)
+    ex5_path = os.path.splitext(path)[0] + ".ex5"
+    has_ex5 = os.path.isfile(ex5_path)
+    if has_summary:
+        compiled_ok = errors == 0 and has_ex5
+    else:
+        compiled_ok = rc == 0 and not error_lines and has_ex5
+    if compiled_ok:
+        msg = "کامپایل موفق بود: %s\nخروجی: %s\nخطا: 0، هشدار: %d\nگزارش کامپایل: %s" % (
+            path, ex5_path, warnings, log_path
+        )
+        return True, msg
+    details = ["[خطا: کامپایل ناموفق بود: %s]" % path]
+    if not log_text:
+        details.append("گزارش کامپایل ساخته نشد یا خالی است.")
+    details.append(
+        "خطا: %d، هشدار: %d، کد خروج: %s" % (errors, warnings, rc)
+    )
+    if not has_ex5:
+        details.append("فایل خروجی .ex5 ساخته نشد: %s" % ex5_path)
+    if error_lines:
+        details.append("خطاها:\n" + "\n".join(error_lines[:8]))
+    tail = _mt5_tail(log_text or out_text, 1000)
+    if tail:
+        details.append("انتهای گزارش:\n" + tail)
+    details.append("گزارش کامپایل: %s" % log_path)
+    return False, "\n".join(details)
+
+
+def _mt5_resolve_expert(raw, mql5_dir):
+    """Resolve an Expert Advisor under MQL5\\Experts. Returns (ini_name, error)."""
+    text = str(raw or "").strip().strip('"').strip("'")
+    if not text:
+        return "", "[خطا: نام یا مسیر اکسپرت (expert) داده نشده است.]"
+    if "\x00" in text or any(ord(ch) < 32 for ch in text):
+        return "", "[خطا: مسیر اکسپرت کاراکتر غیرمجاز دارد.]"
+    experts_dir = os.path.join(mql5_dir, "Experts")
+    if not os.path.isdir(experts_dir):
+        return "", "[خطا: پوشهٔ Experts در MQL5 پیدا نشد: %s]" % experts_dir
+    expanded = os.path.expandvars(os.path.expanduser(text))
+    drive, _ = os.path.splitdrive(expanded)
+    if os.path.isabs(expanded) or drive:
+        candidate = os.path.normpath(os.path.abspath(expanded))
+    else:
+        parts = [p for p in re.split(r"[\\/]+", expanded) if p not in ("", ".")]
+        lower = [p.lower() for p in parts]
+        if len(parts) >= 2 and lower[0] == "mql5" and lower[1] == "experts":
+            parts = parts[2:]
+        elif parts and lower[0] == "experts":
+            parts = parts[1:]
+        if not parts:
+            return "", "[خطا: نام فایل اکسپرت داده نشده است.]"
+        candidate = os.path.normpath(os.path.join(experts_dir, *parts))
+    if not _is_inside(candidate, experts_dir):
+        return "", "[خطا: مسیر اکسپرت باید داخل پوشهٔ MQL5\\Experts باشد: %s]" % candidate
+    ext = os.path.splitext(candidate)[1].lower()
+    if ext == ".mq5":
+        if not os.path.isfile(candidate):
+            return "", "[خطا: فایل اکسپرت پیدا نشد: %s]" % candidate
+        ex5 = os.path.splitext(candidate)[0] + ".ex5"
+        if not os.path.isfile(ex5):
+            return "", (
+                "[خطا: فایل کامپایل‌شدهٔ .ex5 پیدا نشد (%s). ابتدا با "
+                "compile_mql5 کد را کامپایل کن.]" % ex5
+            )
+        chosen = candidate
+    elif ext == ".ex5":
+        if not os.path.isfile(candidate):
+            return "", "[خطا: فایل اکسپرت پیدا نشد: %s]" % candidate
+        chosen = candidate
+    else:
+        if os.path.isfile(candidate + ".ex5"):
+            chosen = candidate + ".ex5"
+        elif os.path.isfile(candidate + ".mq5"):
+            return "", (
+                "[خطا: فایل .ex5 پیدا نشد؛ ابتدا با compile_mql5 فایل %s را "
+                "کامپایل کن.]" % (candidate + ".mq5")
+            )
+        elif os.path.isfile(candidate):
+            chosen = candidate
+        else:
+            return "", "[خطا: فایل اکسپرت پیدا نشد: %s]" % candidate
+    if not chosen.lower().endswith((".mq5", ".ex5")):
+        return "", "[خطا: اکسپرت باید فایل .mq5 یا .ex5 باشد: %s]" % chosen
+    rel = os.path.relpath(chosen, experts_dir)
+    rel = os.path.splitext(rel)[0]
+    return rel.replace(os.sep, "\\"), None
+
+
+def _mt5_parse_date(value, default_date, label):
+    if value in (None, ""):
+        day = default_date
+    else:
+        text = strip_bidi_marks(str(value)).strip()
+        text = text.replace("-", ".").replace("/", ".")
+        match = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})$", text)
+        if not match:
+            raise ValueError("قالب %s نامعتبر است؛ تاریخ را به شکل YYYY.MM.DD بنویس." % label)
+        try:
+            day = datetime.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            raise ValueError("تاریخ %s معتبر نیست: %s" % (label, value))
+    return day
+
+
+def _mt5_deposit_text(value):
+    if value in (None, ""):
+        return "10000"
+    text = str(value).strip().replace(",", "")
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        raise ValueError("مبلغ سپرده (deposit) باید عدد باشد.")
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError("مبلغ سپرده (deposit) معتبر نیست.")
+    if number <= 0 or number > 1000000000000:
+        raise ValueError("مبلغ سپرده (deposit) باید بزرگ‌تر از صفر و معقول باشد.")
+    if number == int(number):
+        return str(int(number))
+    return ("%.2f" % number).rstrip("0").rstrip(".")
+
+
+def _mt5_leverage_text(value):
+    if value in (None, ""):
+        return "1:100"
+    text = strip_bidi_marks(str(value)).strip()
+    if ":" in text or "：" in text:
+        parts = re.split(r"[:：]", text, 1)
+        if parts[0].strip() != "1":
+            raise ValueError("اهرم (leverage) را به شکل 1:100 یا 100 بنویس.")
+        number_text = parts[1].strip()
+    else:
+        number_text = text
+    if not re.match(r"^\d+$", number_text):
+        raise ValueError("اهرم (leverage) را به شکل 1:100 یا 100 بنویس.")
+    number = int(number_text)
+    if number < 1 or number > 10000:
+        raise ValueError("اهرم (leverage) باید بین 1 و 10000 باشد.")
+    return "1:%d" % number
+
+
+def _mt5_small_int(value, default, low, high, label):
+    if value in (None, ""):
+        return default
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        raise ValueError("%s باید عدد صحیح بین %d و %d باشد." % (label, low, high))
+    if number < low or number > high:
+        raise ValueError("%s باید بین %d و %d باشد." % (label, low, high))
+    return number
+
+
+def _mt5_symbol_text(value):
+    if value in (None, ""):
+        return "EURUSD"
+    text = strip_bidi_marks(str(value)).strip()
+    if not text or len(text) > 48:
+        raise ValueError("نام نماد (symbol) معتبر نیست.")
+    if any(ord(ch) < 32 or ch in '=;[]"' for ch in text):
+        raise ValueError("نام نماد (symbol) کاراکتر غیرمجاز دارد.")
+    return text
+
+
+def _mt5_currency_text(value):
+    if value in (None, ""):
+        return "USD"
+    text = strip_bidi_marks(str(value)).strip().upper()
+    if not re.match(r"^[A-Z]{2,10}$", text):
+        raise ValueError("واحد پول (currency) باید کد سه‌حرفی مانند USD باشد.")
+    return text
+
+
+def _mt5_safe_name(text):
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(text or "")).strip("_")
+    return name[:40] or "ea"
+
+
+def _mt5_find_report(data_dir, report_name, optimization):
+    exts = (
+        (".xml", ".htm", ".html", "")
+        if optimization
+        else (".htm", ".html", ".xml", "")
+    )
+    for ext in exts:
+        candidate = os.path.join(data_dir, report_name + ext)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def _mt5_report_summary(path):
+    """Pull a few headline numbers from an MT5 HTML report, if available."""
+    try:
+        text, _ = _mt5_read_text_auto(path, max_bytes=MT5_MAX_REPORT_BYTES)
+    except (OSError, ValueError):
+        return []
+    plain = re.sub(r"<[^>]+>", " ", text)
+    plain = html_lib.unescape(plain)
+    plain = re.sub(r"\s+", " ", plain)
+    labels = (
+        "Total Net Profit",
+        "Profit Factor",
+        "Total Trades",
+        "Balance Drawdown Maximal",
+        "Sharpe Ratio",
+    )
+    out = []
+    for label in labels:
+        match = re.search(
+            re.escape(label) + r"\s*[:：]?\s*(-?[\d][\d\s.,]*)", plain, re.I
+        )
+        if match:
+            value = match.group(1).strip()[:40]
+            out.append("%s: %s" % (label, value))
+    return out
+
+
+def _mt5_run_backtest(call, info, cancel=None):
+    mql5_dir, err = _mt5_require_mql5(info)
+    if err:
+        return False, err
+    terminal_exe = info.get("terminal") or ""
+    if not terminal_exe:
+        return False, (
+            "[خطا: terminal64.exe پیدا نشد. پوشهٔ نصب متاتریدر ۵ را در "
+            "«تنظیمات MetaTrader 5» بررسی کن.]"
+        )
+    data_dir = info.get("data_dir") or ""
+    if not data_dir or not os.path.isdir(data_dir):
+        return False, "[خطا: پوشهٔ دادهٔ متاتریدر ۵ پیدا نشد: %s]" % (data_dir or "-")
+    expert, err = _mt5_resolve_expert(call.get("expert"), mql5_dir)
+    if err:
+        return False, err
+    try:
+        symbol = _mt5_symbol_text(call.get("symbol"))
+        period = strip_bidi_marks(str(call.get("period") or "H1")).strip().upper()
+        if period not in MT5_PERIODS:
+            raise ValueError(
+                "تایم‌فریم (period) معتبر نیست؛ یکی از این‌ها را بده: %s"
+                % ", ".join(MT5_PERIODS)
+            )
+        today = datetime.date.today()
+        from_day = _mt5_parse_date(
+            call.get("from", call.get("from_date")),
+            today - datetime.timedelta(days=365),
+            "تاریخ شروع (from)",
+        )
+        to_day = _mt5_parse_date(
+            call.get("to", call.get("to_date")),
+            today,
+            "تاریخ پایان (to)",
+        )
+        if from_day >= to_day:
+            raise ValueError("تاریخ شروع (from) باید قبل از تاریخ پایان (to) باشد.")
+        deposit = _mt5_deposit_text(call.get("deposit"))
+        currency = _mt5_currency_text(call.get("currency"))
+        leverage = _mt5_leverage_text(call.get("leverage"))
+        model = _mt5_small_int(call.get("model"), 1, 0, 4, "مدل تست (model)")
+        optimization = _mt5_small_int(
+            call.get("optimization"), 0, 0, 3, "بهینه‌سازی (optimization)"
+        )
+        criterion = _mt5_small_int(
+            call.get("criterion", call.get("optimization_criterion")),
+            0, 0, 7, "معیار بهینه‌سازی (criterion)",
+        )
+    except ValueError as exc:
+        return False, "[خطا: %s]" % exc
+    timeout = _limit_timeout(
+        call.get("timeout"),
+        MT5_DEFAULT_BACKTEST_TIMEOUT,
+        MT5_MAX_BACKTEST_TIMEOUT,
+    )
+    try:
+        os.makedirs(MT5_RUN_DIR, exist_ok=True)
+    except OSError as exc:
+        return False, "[خطا: ساختن پوشهٔ اجرای MT5 ناموفق بود: %s]" % exc
+    stamp = time.strftime("%Y%m%d_%H%M%S") + "_%d" % (time.time_ns() % 1000000)
+    report_name = "mt5_bt_%s_%s" % (_mt5_safe_name(expert.split("\\")[-1]), stamp)
+    ini_path = os.path.join(MT5_RUN_DIR, report_name + ".ini")
+    out_path = os.path.join(MT5_RUN_DIR, report_name + ".log")
+    ini_lines = [
+        "[Tester]",
+        "Expert=" + expert,
+        "Symbol=" + symbol,
+        "Period=" + period,
+        "Model=%d" % model,
+        "FromDate=" + from_day.strftime("%Y.%m.%d"),
+        "ToDate=" + to_day.strftime("%Y.%m.%d"),
+        "Deposit=" + deposit,
+        "Currency=" + currency,
+        "Leverage=" + leverage,
+        "ExecutionMode=0",
+        "Optimization=%d" % optimization,
+        "OptimizationCriterion=%d" % criterion,
+        "ForwardMode=0",
+        "Report=" + report_name,
+        "ReplaceReport=1",
+        "ShutdownTerminal=1",
+        "Visual=0",
+    ]
+    try:
+        _mt5_atomic_write(ini_path, ("\r\n".join(ini_lines) + "\r\n").encode("utf-8"))
+    except Exception as exc:
+        return False, "[خطا: نوشتن فایل تنظیمات بک‌تست ناموفق بود: %s]" % exc
+    cmd = [terminal_exe, "/config:" + ini_path]
+    if info.get("portable"):
+        cmd.append("/portable")
+    try:
+        rc, timed_out, cancelled = _mt5_run_process(
+            cmd, info.get("terminal_dir") or os.path.dirname(terminal_exe),
+            timeout, cancel, out_path,
+        )
+    except Exception as exc:
+        return False, "[خطا: اجرای بک‌تست متاتریدر ۵ ناموفق بود: %s]" % exc
+    if cancelled:
+        return False, "[خطا: بک‌تست لغو شد.]"
+    if timed_out:
+        return False, (
+            "[خطا: مهلت بک‌تست تمام شد (%d ثانیه). اگر بک‌تست طولانی است "
+            "مقدار timeout را بیشتر بده.]\nتنظیمات: %s\nلاگ: %s"
+            % (timeout, ini_path, out_path)
+        )
+    report_path = _mt5_find_report(data_dir, report_name, optimization)
+    if not report_path and rc == 0:
+        for _ in range(10):
+            time.sleep(0.2)
+            report_path = _mt5_find_report(data_dir, report_name, optimization)
+            if report_path:
+                break
+    if report_path:
+        lines = [
+            "بک‌تست انجام شد: %s روی %s %s (%s تا %s)" % (
+                expert, symbol, period,
+                from_day.strftime("%Y.%m.%d"), to_day.strftime("%Y.%m.%d"),
+            ),
+            "گزارش: %s" % report_path,
+            "فایل تنظیمات: %s" % ini_path,
+            "لاگ اجرا: %s" % out_path,
+        ]
+        if rc not in (0, None):
+            lines.append("کد خروج: %s" % rc)
+        summary = _mt5_report_summary(report_path)
+        if summary:
+            lines.append("خلاصهٔ گزارش:\n" + "\n".join(summary))
+        return True, "\n".join(lines)
+    out_text = ""
+    if os.path.isfile(out_path):
+        try:
+            out_text, _ = _mt5_read_text_auto(out_path, max_bytes=100000)
+        except (OSError, ValueError):
+            out_text = ""
+    msg = (
+        "[خطا: بک‌تست انجام نشد یا گزارش ساخته نشد (کد خروج: %s).]\n"
+        "فایل تنظیمات: %s\nلاگ اجرا: %s" % (rc, ini_path, out_path)
+    )
+    tail = _mt5_tail(out_text, 1000)
+    if tail:
+        msg += "\nانتهای خروجی:\n" + tail
+    return False, msg
+
+
+def _mt5_launch_detached(argv, cwd=None):
+    """Start a program (MT5/MetaEditor) without waiting for it to exit."""
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if cwd:
+        kwargs["cwd"] = cwd
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    subprocess.Popen(list(argv), **kwargs)
+
+
+def execute_mt5_tool(call, cancel=None, config=None):
+    """Run one MetaTrader 5 tool. Returns (ok, message)."""
+    call = call or {}
+    tool = str(call.get("tool") or "").strip()
+    if tool not in MT5_TOOLS:
+        return False, "[خطا: ابزار متاتریدر ناشناخته: %s]" % tool
+    try:
+        info = detect_mt5(config=config)
+        if tool == "mt5_status":
+            return True, mt5_status_text(info)
+        if cancel is not None and cancel.is_set():
+            return False, "[خطا: عملیات متاتریدر ۵ لغو شد.]"
+        if tool == "open_mt5":
+            terminal = info.get("terminal") or ""
+            if not terminal:
+                return False, (
+                    "[خطا: MetaTrader 5 پیدا نشد. از منوی «تنظیمات MetaTrader 5» "
+                    "پوشهٔ نصب را مشخص کن.]"
+                )
+            argv = [terminal]
+            if info.get("portable") and info.get("mql5_ok"):
+                argv.append("/portable")
+            try:
+                _mt5_launch_detached(
+                    argv, cwd=info.get("terminal_dir") or os.path.dirname(terminal)
+                )
+            except Exception as exc:
+                return False, "[خطا: باز کردن MetaTrader 5 ناموفق بود: %s]" % exc
+            return True, "MetaTrader 5 باز شد: %s" % terminal
+        if tool == "open_metaeditor":
+            editor_exe = info.get("metaeditor") or ""
+            if not editor_exe:
+                return False, "[خطا: MetaEditor64.exe پیدا نشد.]"
+            raw_path = str(call.get("path") or "").strip()
+            argv = [editor_exe]
+            target = ""
+            if raw_path:
+                mql5_dir, err = _mt5_require_mql5(info)
+                if err:
+                    return False, err
+                target, err = _mt5_resolve_path(raw_path, mql5_dir, allow_root=False)
+                if err:
+                    return False, err
+                if os.path.splitext(target)[1].lower() not in MT5_WRITE_EXTS:
+                    return False, "[خطا: MetaEditor فقط فایل‌های .mq5 و .mqh را می‌تواند باز کند: %s]" % target
+                if not os.path.isfile(target):
+                    return False, "[خطا: فایل پیدا نشد: %s]" % target
+                argv.append(target)
+            try:
+                _mt5_launch_detached(
+                    argv, cwd=info.get("terminal_dir") or os.path.dirname(editor_exe)
+                )
+            except Exception as exc:
+                return False, "[خطا: باز کردن MetaEditor ناموفق بود: %s]" % exc
+            return True, "MetaEditor باز شد: %s" % (target or editor_exe)
+        if tool in ("list_mt5_files", "read_mt5_file", "write_mt5_file", "edit_mt5_file"):
+            mql5_dir, err = _mt5_require_mql5(info)
+            if err:
+                return False, err
+            if tool == "list_mt5_files":
+                return _mt5_list_files(
+                    call.get("path"),
+                    _mt5_bool(call.get("recursive"), False),
+                    call.get("ext"),
+                    mql5_dir,
+                )
+            if tool == "read_mt5_file":
+                return _mt5_read_file(call.get("path"), mql5_dir)
+            if tool == "write_mt5_file":
+                return _mt5_write_file(call, mql5_dir)
+            return _mt5_edit_file(call, mql5_dir)
+        if tool == "compile_mql5":
+            return _mt5_compile_file(call, info, cancel)
+        if tool == "run_mt5_backtest":
+            return _mt5_run_backtest(call, info, cancel)
+        return False, "[خطا: ابزار متاتریدر ناشناخته: %s]" % tool
+    except Exception as exc:
+        return False, "[خطا: %s]" % exc
+
+
 # ---------- simple / analysis decision ----------
 
 def _normalize(text):
@@ -3984,6 +5436,190 @@ def split_suggestions(text):
     return body, suggestions[:5]
 
 
+# ---------- ask_user multiple-choice questions ----------
+FREE_TEXT_OPTION = "توضیح کاربر"
+MAX_QUESTION_OPTIONS = 8
+_FREE_TEXT_ALIASES = (
+    "توضیح کاربر", "توضیح", "توضیح خود", "توضیح بده", "توضیح دهید",
+    "سایر", "دیگر", "مورد دیگر", "گزینه دیگر", "گزینهٔ دیگر",
+    "پاسخ دیگر", "پاسخ دلخواه", "other", "other...", "other (specify)",
+    "custom", "something else",
+)
+_OPTION_LINE_RE = re.compile(
+    r"^\s*(?:[-*•●◦▪▫–—]\s+|\(?([0-9۰-۹٠-٩]+)\s*[\.\)\-ـ:：]\s*)(.+?)\s*$"
+)
+_OPTION_BULLET_RE = re.compile(r"^\s*[-*•●◦▪▫–—]\s+")
+_OPTION_INLINE_RE = re.compile(
+    r"(?<!\S)\(?([0-9۰-۹٠-٩]+)\s*[\.\)\-ـ:：]\s*(?![0-9۰-۹٠-٩])"
+)
+
+
+def _option_key(text):
+    key = strip_bidi_marks(str(text or "")).replace("ي", "ی").replace("ك", "ک")
+    key = key.replace("ٔ", "").replace("\u200c", " ").replace("\u200f", "")
+    return re.sub(r"\s+", " ", key).strip().lower()
+
+
+_FREE_TEXT_KEYS = {_option_key(item) for item in _FREE_TEXT_ALIASES}
+
+
+def _clean_option_text(text):
+    text = strip_bidi_marks(str(text or "")).replace("\r", " ").replace("\n", " ").strip()
+    text = re.sub(
+        r"^\s*(?:[-*•●◦▪▫–—]+|\d+\s*[\.\)\-ـ:：]|[۰-۹٠-٩]+\s*[\.\)\-ـ:：])\s*",
+        "",
+        text,
+    )
+    text = text.strip(" \t،,;؛:：.")
+    return re.sub(r"\s+", " ", text)
+
+
+def _is_free_text_option(text):
+    return _option_key(_clean_option_text(text)) in _FREE_TEXT_KEYS
+
+
+def _parse_option_lines(text):
+    """Return (stem, [options]) for options written as separate lines."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    stem_lines = []
+    option_lines = []
+    seen_option = False
+    for line in lines:
+        raw_line = strip_bidi_marks(line).strip()
+        if not raw_line:
+            if not seen_option:
+                stem_lines.append("")
+            continue
+        match = _OPTION_LINE_RE.match(raw_line)
+        is_bullet = bool(_OPTION_BULLET_RE.match(raw_line))
+        if match and (match.group(1) is not None or is_bullet):
+            seen_option = True
+            option_lines.append(match.group(2))
+        elif seen_option:
+            # A wrapped continuation of the previous option.
+            option_lines[-1] = option_lines[-1] + " " + raw_line
+        else:
+            stem_lines.append(line)
+    return "\n".join(stem_lines).strip(), option_lines
+
+
+def _parse_inline_options(text):
+    """Return (stem, [options]) for options like «1. اول 2. دوم» on one line."""
+    text = strip_bidi_marks(str(text or "")).replace("\r\n", "\n").replace("\r", "\n").strip()
+    matches = list(_OPTION_INLINE_RE.finditer(text))
+    if len(matches) < 2:
+        return text, []
+    # Only numbered markers in order make a choice list (1, 2, 3, ...).
+    numbers = []
+    for match in matches:
+        digits = match.group(1).translate(_PERSIAN_DIGITS)
+        try:
+            numbers.append(int(digits))
+        except ValueError:
+            return text, []
+    if numbers[0] != 1 or any(b != a + 1 for a, b in zip(numbers, numbers[1:])):
+        return text, []
+    first = matches[0]
+    stem = text[: first.start()].strip().strip(":：-–—،, ").strip()
+    if not stem:
+        stem = "کدام گزینه را انتخاب می‌کنید؟"
+    options = []
+    for index, match in enumerate(matches):
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        piece = text[start:end].strip()
+        piece = re.sub(r"[\s،,;؛]+$", "", piece)
+        if piece:
+            options.append(piece)
+    return stem, options
+
+
+def _normalize_question_options(raw):
+    """Turn the tool's options argument into a list of option strings."""
+    if raw is None:
+        return []
+    items = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, dict):
+                item = item.get("text") or item.get("label") or item.get("value") or ""
+            items.append(str(item))
+    elif isinstance(raw, str):
+        text = strip_bidi_marks(raw).strip()
+        if not text:
+            return []
+        parsed = _json_block(text)
+        if isinstance(parsed, list):
+            return _normalize_question_options(parsed)
+        if "\n" in text or "\r" in text:
+            _, line_options = _parse_option_lines(text)
+            items = line_options if len(line_options) >= 2 else text.splitlines()
+        else:
+            _, inline_options = _parse_inline_options(text)
+            if inline_options:
+                items = inline_options
+            elif "|" in text:
+                items = text.split("|")
+            elif "؛" in text or ";" in text:
+                items = re.split(r"[؛;]", text)
+            elif "،" in text or "," in text:
+                items = re.split(r"[،,]", text)
+            else:
+                items = [text]
+    else:
+        return []
+    cleaned = []
+    for item in items:
+        clean = _clean_option_text(item)
+        if clean:
+            cleaned.append(clean)
+    return cleaned
+
+
+def split_question_options(question, options=None):
+    """Split an ask_user question into (question_text, [choice, ...]).
+
+    Choices may come from an explicit options list or from a numbered/bulleted
+    list inside the question, for example:
+    «چه تخصصی داری؟ 1. رایانه 2. آرایشگری 3. رانندگی 4. توضیح کاربر».
+    The free-text «توضیح کاربر» entry is not returned as a choice; the UI adds
+    it as the final button whenever choices exist.
+    """
+    raw = (
+        strip_bidi_marks(str(question or ""))
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+        .strip()
+    )
+    explicit = _normalize_question_options(options)
+    stem = raw
+    from_text = []
+    if raw:
+        line_stem, line_options = _parse_option_lines(raw)
+        if len(line_options) >= 2:
+            stem = line_stem or "کدام گزینه را انتخاب می‌کنید؟"
+            from_text = line_options
+        else:
+            inline_stem, inline_options = _parse_inline_options(raw)
+            if len(inline_options) >= 2:
+                stem = inline_stem
+                from_text = inline_options
+    candidates = explicit if explicit else from_text
+    result = []
+    seen = set()
+    for item in candidates:
+        clean = _clean_option_text(item)
+        if not clean or _is_free_text_option(clean):
+            continue
+        key = _option_key(clean)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(clean)
+    stem = stem.strip() or "کدام گزینه را انتخاب می‌کنید؟"
+    return stem, result[:MAX_QUESTION_OPTIONS]
+
+
 # ---------- command queue helpers ----------
 QUEUE_STATUS_LABELS = {
     "pending": "در انتظار",
@@ -4663,6 +6299,14 @@ class EditorApp:
         )
         self.main_menu.add_command(label="مهارت‌ها", command=self.open_skills_dialog)
         self.main_menu.add_command(label="اطلاعات کاربر", command=self.open_user_info_dialog)
+        self.main_menu.add_separator()
+        self.main_menu.add_command(
+            label="باز کردن MetaTrader 5", command=self.on_open_mt5
+        )
+        self.main_menu.add_command(
+            label="تنظیمات MetaTrader 5", command=self.open_mt5_settings
+        )
+        self.main_menu.add_separator()
         self.main_menu.add_command(
             label="بازگرداندن آخرین تغییر", command=self.on_restore_last_change
         )
@@ -5974,6 +7618,8 @@ class EditorApp:
         message = strip_bidi_marks(str(text or "")).strip()
         if not message:
             return False
+        if self._pending_question_state() is not None:
+            return self._answer_pending_question(message)
         self._queue_ensure()
         if getattr(self, "busy", False):
             self._queue_add_command(message)
@@ -6180,6 +7826,134 @@ class EditorApp:
         tk.Button(btns, text="ذخیره", font=("Tahoma", 10), command=save).pack(side="right", padx=(6, 0), ipadx=8)
         tk.Button(btns, text="بستن", font=("Tahoma", 10), command=dlg.destroy).pack(side="right", ipadx=8)
 
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + 30
+        dlg.geometry("+%d+%d" % (x, y))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+
+    # ----- MetaTrader 5 menu actions -----
+    def on_open_mt5(self):
+        ok, msg = execute_mt5_tool({"tool": "open_mt5"})
+        if ok:
+            try:
+                self.append_chat("متاتریدر", msg)
+            except Exception:
+                pass
+        else:
+            messagebox.showwarning("MetaTrader 5", msg, parent=self.root)
+
+    def _fill_mt5_detected(self, entries):
+        info = detect_mt5(config={})
+        if not info.get("terminal_dir"):
+            messagebox.showwarning("MetaTrader 5", mt5_status_text(info), parent=self.root)
+            return
+        values = {
+            "terminal_dir": info.get("terminal_dir") or "",
+            "data_dir": info.get("data_dir") or "",
+            "mql5_dir": info.get("mql5_dir") or "",
+        }
+        for key, entry in entries.items():
+            entry.delete(0, "end")
+            entry.insert(0, values.get(key, ""))
+
+    def open_mt5_settings(self):
+        dlg = tk.Toplevel(self.root)
+        dlg.title("تنظیمات MetaTrader 5")
+        dlg.configure(bg="#f0f0f0")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+
+        body = tk.Frame(dlg, bg="#f0f0f0", padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body,
+            text="پوشه‌های MetaTrader 5 (خالی بگذار تا خودکار پیدا شود)",
+            bg="#f0f0f0",
+            font=("Tahoma", 10, "bold"),
+            anchor="e",
+        ).pack(fill="x", pady=(0, 8))
+
+        current = load_mt5_config()
+        entries = {}
+        fields = (
+            ("terminal_dir", "پوشهٔ نصب (terminal64.exe)"),
+            ("data_dir", "پوشهٔ داده (MQL5 داخل آن است)"),
+            ("mql5_dir", "پوشهٔ MQL5"),
+        )
+        for key, label in fields:
+            row = tk.Frame(body, bg="#f0f0f0")
+            row.pack(fill="x", pady=4)
+            tk.Label(
+                row,
+                text=label,
+                bg="#f0f0f0",
+                font=("Tahoma", 9, "bold"),
+                anchor="e",
+                width=30,
+            ).pack(side="right")
+            entry = tk.Entry(row, font=("Tahoma", 9), width=52, justify="left")
+            entry.pack(side="right", padx=(6, 0))
+            entry.insert(0, current.get(key, ""))
+            entries[key] = entry
+
+        status_label = tk.Label(
+            body,
+            text="",
+            bg="#f0f0f0",
+            fg="#475569",
+            font=("Tahoma", 8),
+            anchor="e",
+            justify="right",
+            wraplength=560,
+        )
+        status_label.pack(fill="x", pady=(6, 0))
+
+        def refresh_status():
+            info = detect_mt5()
+            text = "ترمینال: %s\nMQL5: %s" % (
+                info.get("terminal") or "پیدا نشد",
+                info.get("mql5_dir") or "-",
+            )
+            if not info.get("mql5_ok"):
+                text += "\nپوشهٔ MQL5 پیدا نشد."
+            status_label.configure(text=bidi_label(text))
+
+        def do_save():
+            config = {key: entry.get().strip() for key, entry in entries.items()}
+            if not save_mt5_config(config):
+                messagebox.showwarning(
+                    "MetaTrader 5", "ذخیرهٔ تنظیمات ناموفق بود.", parent=dlg
+                )
+                return
+            refresh_status()
+            messagebox.showinfo(
+                "ذخیره شد", "تنظیمات MetaTrader 5 ذخیره شد.", parent=dlg
+            )
+
+        btns = tk.Frame(body, bg="#f0f0f0")
+        btns.pack(fill="x", pady=(10, 0))
+        tk.Button(
+            btns, text="ذخیره", font=("Tahoma", 10, "bold"), command=do_save
+        ).pack(side="right", padx=(6, 0), ipadx=10)
+        tk.Button(btns, text="بستن", font=("Tahoma", 10), command=dlg.destroy).pack(
+            side="right", ipadx=8
+        )
+        tk.Button(
+            btns,
+            text="پر کردن از تشخیص خودکار",
+            font=("Tahoma", 9),
+            command=lambda: self._fill_mt5_detected(entries),
+        ).pack(side="left")
+        tk.Button(
+            btns,
+            text="باز کردن MetaTrader 5",
+            font=("Tahoma", 9),
+            command=self.on_open_mt5,
+        ).pack(side="left", padx=(0, 6))
+
+        refresh_status()
         dlg.update_idletasks()
         x = self.root.winfo_rootx() + max(10, (self.root.winfo_width() - dlg.winfo_width()) // 2)
         y = self.root.winfo_rooty() + 30
@@ -6528,6 +8302,14 @@ class EditorApp:
         pending_image = getattr(self, "_pending_image", None)
         msg = strip_bidi_marks(self.input_text.get("1.0", "end-1c")).strip()
         if not msg and not pending_image:
+            return
+        if msg and self._pending_question_state() is not None:
+            # A question is waiting in the chat: typed text is the answer and
+            # the waiting task continues with it right away.
+            self.input_text.delete("1.0", "end")
+            self._keep_input_rtl()
+            self._answer_pending_question(msg)
+            self.input_text.focus_set()
             return
         if pending_image:
             # An attached image is sent as-is, even if the text is empty.
@@ -7162,6 +8944,10 @@ class EditorApp:
                 self._sync_source_ui()
             except Exception:
                 pass
+        try:
+            self._refresh_question_mode()
+        except Exception:
+            pass
 
     def _set_idle_status(self):
         try:
@@ -7306,6 +9092,10 @@ class EditorApp:
             pass
 
     def stop(self):
+        try:
+            self._cancel_pending_question()
+        except Exception:
+            pass
         if self.busy:
             self.cancel_event.set()
             close_active_responses()
@@ -7494,199 +9284,361 @@ class EditorApp:
             except Exception:
                 pass
 
-    def _ask_user_question(self, question, cancel):
-        """Show a question dialog on the main thread; return the answer or None.
+    # ---------- in-chat ask_user questions ----------
+    def _pending_question_state(self):
+        """Return the active pending question state, if any."""
+        state = getattr(self, "_pending_question", None)
+        if not state:
+            return None
+        done = state.get("done")
+        if done is not None and done.is_set():
+            return None
+        return state
+
+    def _refresh_question_mode(self):
+        """Show «ارسال پاسخ» and the question accent while a question waits."""
+        state = self._pending_question_state()
+        btn = getattr(self, "btn_send", None)
+        if btn is not None:
+            try:
+                if state is not None:
+                    btn.configure(text="ارسال پاسخ")
+                elif getattr(self, "busy", False):
+                    btn.configure(text="افزودن به صف")
+                else:
+                    btn.configure(text="ارسال")
+            except Exception:
+                pass
+        inp = getattr(self, "input_text", None)
+        if inp is not None:
+            try:
+                if state is not None:
+                    inp.configure(
+                        highlightbackground="#d97706",
+                        highlightcolor="#d97706",
+                    )
+                else:
+                    self._update_image_button(
+                        bool(getattr(self, "_pending_image", None))
+                    )
+            except Exception:
+                pass
+
+    def _focus_question_input(self):
+        inp = getattr(self, "input_text", None)
+        if inp is None:
+            return
+        try:
+            inp.focus_set()
+            inp.mark_set("insert", "end-1c")
+        except Exception:
+            pass
+
+    def _focus_question_free_text(self, state=None):
+        """Clicking «توضیح کاربر» puts the cursor in the input for a typed answer."""
+        state = state or self._pending_question_state()
+        if state is None:
+            return False
+        hint = state.get("hint_label")
+        if hint is not None:
+            try:
+                hint.configure(
+                    text=bidi_label(
+                        "پاسخ خود را در کادر پایین بنویسید و «ارسال پاسخ» را بزنید."
+                    ),
+                    fg="#92400e",
+                )
+            except Exception:
+                pass
+        self._focus_question_input()
+        return True
+
+    def _show_question_ui(self, state):
+        """Draw a question bubble with clickable options in the chat panel."""
+        if state.get("done").is_set() or state.get("cancelled"):
+            return
+        cancel = state.get("cancel")
+        if cancel is not None and cancel.is_set():
+            self._cancel_pending_question(state)
+            return
+        handle = None
+        try:
+            handle = self.append_chat("پرسش", state.get("question", ""))
+        except Exception:
+            handle = None
+        state["handle"] = handle
+        options = list(state.get("options") or [])
+        if handle is not None:
+            card = handle.get("card")
+            bg = handle.get("bg", "#fffbeb")
+            frame = tk.Frame(card, bg=bg)
+            frame.pack(fill="x", pady=(8, 0))
+            state["options_frame"] = frame
+            state["buttons"] = []
+            wrap = max(160, int(getattr(self, "_chat_width", 600) or 600) - 110)
+            for index, option in enumerate(options):
+                btn = tk.Button(
+                    frame,
+                    text=bidi_label("%d. %s" % (index + 1, option)),
+                    font=("Tahoma", 10, "bold"),
+                    bg="#ffffff",
+                    fg="#3730a3",
+                    activebackground="#e0e7ff",
+                    activeforeground="#1e1b4b",
+                    disabledforeground="#94a3b8",
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground="#c7d2fe",
+                    highlightcolor="#6366f1",
+                    padx=12,
+                    pady=7,
+                    cursor="hand2",
+                    anchor="e",
+                    justify="right",
+                    wraplength=wrap - 30,
+                    command=lambda opt=option: self._answer_pending_question(opt),
+                )
+                btn.pack(fill="x", pady=3)
+                self._bind_chat_wheel(btn)
+                state["buttons"].append((btn, option))
+            if options:
+                free_btn = tk.Button(
+                    frame,
+                    text=bidi_label(
+                        "%d. %s" % (len(options) + 1, FREE_TEXT_OPTION)
+                    ),
+                    font=("Tahoma", 9, "bold"),
+                    bg="#fffbeb",
+                    fg="#92400e",
+                    activebackground="#fef3c7",
+                    activeforeground="#78350f",
+                    disabledforeground="#d6bfa0",
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground="#fcd34d",
+                    highlightcolor="#d97706",
+                    padx=12,
+                    pady=6,
+                    cursor="hand2",
+                    anchor="e",
+                    justify="right",
+                    wraplength=wrap - 30,
+                    command=lambda: self._focus_question_free_text(state),
+                )
+                free_btn.pack(fill="x", pady=(3, 2))
+                self._bind_chat_wheel(free_btn)
+                state["free_button"] = free_btn
+            hint_text = (
+                "یکی از گزینه‌ها را کلیک کن یا پاسخ دلخواه را در کادر پایین بنویس و «ارسال پاسخ» را بزن."
+                if options
+                else "پاسخ را در کادر پایین بنویس و «ارسال پاسخ» را بزن."
+            )
+            hint = tk.Label(
+                frame,
+                text=bidi_label(hint_text),
+                font=("Tahoma", 8),
+                bg=bg,
+                fg="#92400e",
+                anchor="e",
+                justify="right",
+                wraplength=wrap,
+            )
+            hint.pack(fill="x", pady=(4, 0))
+            state["hint_label"] = hint
+            for widget in (frame, hint):
+                self._bind_chat_wheel(widget)
+            try:
+                self._fit_chat_bubble(handle)
+            except Exception:
+                pass
+            self._scroll_chat_to_end()
+        self._refresh_question_mode()
+        self._focus_question_input()
+
+    def _set_question_buttons_done(self, state, answer=None, cancelled=False):
+        chosen_key = _option_key(answer) if answer else None
+        chosen_any = False
+        for btn, option in state.get("buttons") or []:
+            try:
+                if chosen_key and _option_key(option) == chosen_key:
+                    chosen_any = True
+                    btn.configure(
+                        state="disabled",
+                        bg=UI_ACCENT,
+                        fg="#ffffff",
+                        disabledforeground="#ffffff",
+                        highlightbackground=UI_ACCENT,
+                    )
+                else:
+                    btn.configure(
+                        state="disabled",
+                        bg="#ffffff",
+                        fg="#94a3b8",
+                        disabledforeground="#94a3b8",
+                        highlightbackground="#e2e8f0",
+                    )
+            except Exception:
+                pass
+        free_btn = state.get("free_button")
+        if free_btn is not None:
+            try:
+                if answer and not chosen_any and not cancelled:
+                    free_btn.configure(
+                        state="disabled",
+                        bg="#f59e0b",
+                        fg="#ffffff",
+                        disabledforeground="#ffffff",
+                        highlightbackground="#d97706",
+                    )
+                else:
+                    free_btn.configure(
+                        state="disabled",
+                        bg="#fffbeb",
+                        fg="#cbd5e1",
+                        disabledforeground="#cbd5e1",
+                        highlightbackground="#fde68a",
+                    )
+            except Exception:
+                pass
+
+    def _finish_pending_question_ui(self, state, answer=None, cancelled=False):
+        self._set_question_buttons_done(state, answer=answer, cancelled=cancelled)
+        hint = state.get("hint_label")
+        if hint is not None:
+            if cancelled:
+                text = "پرسش لغو شد."
+                color = "#b91c1c"
+            else:
+                text = "پاسخ ثبت شد: %s" % command_preview(str(answer or ""), 80)
+                color = "#166534"
+            try:
+                hint.configure(text=bidi_label(text), fg=color)
+            except Exception:
+                pass
+        if answer is not None:
+            try:
+                self.append_chat("شما", answer)
+            except Exception:
+                pass
+        handle = state.get("handle")
+        if handle is not None:
+            try:
+                self._fit_chat_bubble(handle)
+            except Exception:
+                pass
+        try:
+            self._scroll_chat_to_end()
+        except Exception:
+            pass
+
+    def _answer_pending_question(self, answer):
+        """Submit the user's answer (clicked option or typed text) and resume the task."""
+        state = self._pending_question_state()
+        if state is None or state.get("answered"):
+            return False
+        answer = strip_bidi_marks(str(answer or "")).strip()
+        if not answer:
+            return False
+        state["answered"] = True
+        state["answer"] = answer
+        try:
+            self._finish_pending_question_ui(state, answer=answer)
+        finally:
+            if getattr(self, "_pending_question", None) is state:
+                self._pending_question = None
+            try:
+                self._refresh_question_mode()
+            except Exception:
+                pass
+            state["done"].set()
+        return True
+
+    def _cancel_pending_question(self, state=None):
+        """Cancel a waiting question (Stop button or ended task)."""
+        if state is None:
+            state = getattr(self, "_pending_question", None)
+        if state is None:
+            return False
+        if state.get("done").is_set():
+            if getattr(self, "_pending_question", None) is state:
+                self._pending_question = None
+                try:
+                    self._refresh_question_mode()
+                except Exception:
+                    pass
+            return False
+        state["cancelled"] = True
+        state["answer"] = None
+        try:
+            self._finish_pending_question_ui(state, cancelled=True)
+        finally:
+            if getattr(self, "_pending_question", None) is state:
+                self._pending_question = None
+            try:
+                self._refresh_question_mode()
+            except Exception:
+                pass
+            state["done"].set()
+        return True
+
+    def _ask_user_question(self, question, cancel, options=None):
+        """Show a question in the chat and wait for the user's answer.
 
         Called from the worker thread while the model waits for the user's
-        answer. The worker stays responsive to the Stop button through the
-        cancel event, which also closes the dialog.
+        answer. The question bubble, its clickable options, and the free-text
+        «توضیح کاربر» entry are drawn on the main thread. The worker keeps
+        watching the cancel event so Stop cancels the question.
         """
         question = strip_bidi_marks(question).strip()
         if not question:
             return ""
         if cancel is not None and cancel.is_set():
             return None
-        state = {"done": threading.Event(), "answer": None, "win": None}
-
-        def close_window():
-            win = state.get("win")
-            if win is None:
-                return
-            state["win"] = None
-            try:
-                win.grab_release()
-            except Exception:
-                pass
-            try:
-                win.destroy()
-            except Exception:
-                pass
-
-        def finish(text):
-            state["answer"] = text
-            close_window()
-            state["done"].set()
+        stem, choices = split_question_options(question, options)
+        state = {
+            "done": threading.Event(),
+            "answer": None,
+            "cancelled": False,
+            "answered": False,
+            "question": stem,
+            "raw_question": question,
+            "options": choices,
+            "cancel": cancel,
+            "handle": None,
+            "buttons": [],
+            "options_frame": None,
+            "free_button": None,
+            "hint_label": None,
+        }
+        self._pending_question = state
 
         def show():
-            if cancel is not None and cancel.is_set():
-                state["done"].set()
-                return
             try:
-                win = tk.Toplevel(self.root)
-                state["win"] = win
-                win.title("پرسش دستیار")
-                win.configure(bg="#ffffff")
-                win.transient(self.root)
-                win.resizable(True, False)
-                win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
-                box = tk.Frame(win, bg="#ffffff", padx=14, pady=12)
-                box.pack(fill="both", expand=True)
-                tk.Label(
-                    box,
-                    text="دستیار می‌پرسد:",
-                    font=("Tahoma", 9, "bold"),
-                    bg="#ffffff",
-                    fg="#b45309",
-                    anchor="e",
-                ).pack(fill="x")
-                tk.Label(
-                    box,
-                    text=bidi_label(question),
-                    font=("Tahoma", 10),
-                    bg="#ffffff",
-                    fg="#111827",
-                    justify="right",
-                    anchor="e",
-                    wraplength=460,
-                ).pack(fill="x", pady=(4, 10))
-                answer_box = tk.Text(
-                    box,
-                    height=3,
-                    width=52,
-                    font=("Tahoma", 11),
-                    wrap="word",
-                    undo=True,
-                    bg="#ffffff",
-                    fg="#111827",
-                    relief="solid",
-                    bd=1,
-                    highlightthickness=0,
-                    padx=8,
-                    pady=6,
-                )
-                answer_box.pack(fill="x")
-                answer_box.tag_configure("rtl", justify="right")
-                answer_box.tag_configure("ltr", justify="left")
-                answer_box.tag_add("rtl", "1.0", "end")
-                answer_box.mark_set("insert", "1.0")
-
-                def keep_rtl(event=None):
-                    normalize_rtl_widget(answer_box)
-                    answer_box.tag_add("rtl", "1.0", "end")
-                    return None
-
-                def paste(event=None):
-                    try:
-                        clip = self.root.clipboard_get()
-                    except tk.TclError:
-                        return "break"
-                    if clip:
-                        if answer_box.tag_ranges("sel"):
-                            answer_box.delete("sel.first", "sel.last")
-                        answer_box.insert("insert", strip_bidi_marks(clip))
-                        keep_rtl()
-                    return "break"
-
-                def select_all(event=None):
-                    answer_box.tag_add("sel", "1.0", "end-1c")
-                    answer_box.mark_set("insert", "end-1c")
-                    return "break"
-
-                def send(event=None):
-                    if event is not None and getattr(event, "state", 0) & 0x0001:
-                        return None  # Shift+Enter inserts a new line.
-                    text = strip_bidi_marks(
-                        answer_box.get("1.0", "end-1c")
-                    ).strip()
-                    if not text:
-                        return "break"
-                    finish(text)
-                    return "break"
-
-                answer_box.bind("<KeyRelease>", keep_rtl, add="+")
-                for seq in (
-                    "<<Paste>>", "<Control-v>", "<Control-Key-v>", "<Control-V>",
-                    "<Shift-Insert>", "<Control-Insert>",
-                ):
-                    answer_box.bind(seq, paste)
-                answer_box.bind("<Control-a>", select_all)
-                answer_box.bind("<Return>", send)
-                answer_box.bind("<KP_Enter>", send)
-                win.bind("<Escape>", lambda e: (finish(None), "break")[1])
-
-                btns = tk.Frame(box, bg="#ffffff")
-                btns.pack(fill="x", pady=(10, 0))
-                tk.Button(
-                    btns,
-                    text="ارسال پاسخ",
-                    command=send,
-                    font=("Tahoma", 9, "bold"),
-                    bg="#4f46e5",
-                    fg="#ffffff",
-                    activebackground="#4338ca",
-                    activeforeground="#ffffff",
-                    relief="flat",
-                    bd=0,
-                    padx=12,
-                    pady=4,
-                    cursor="hand2",
-                ).pack(side="right")
-                tk.Button(
-                    btns,
-                    text="لغو",
-                    command=lambda: finish(None),
-                    font=("Tahoma", 9),
-                    bg="#f3f4f6",
-                    fg="#111827",
-                    activebackground="#e5e7eb",
-                    relief="flat",
-                    bd=0,
-                    padx=12,
-                    pady=4,
-                    cursor="hand2",
-                ).pack(side="right", padx=(0, 6))
-
-                win.update_idletasks()
+                self._show_question_ui(state)
+            except Exception:
                 try:
-                    rx = self.root.winfo_rootx() + max(
-                        20, (self.root.winfo_width() - win.winfo_reqwidth()) // 2
-                    )
-                    ry = self.root.winfo_rooty() + max(
-                        30, (self.root.winfo_height() - win.winfo_reqheight()) // 3
-                    )
-                    win.geometry("+%d+%d" % (rx, ry))
+                    state["done"].set()
                 except Exception:
                     pass
-                try:
-                    win.grab_set()
-                except tk.TclError:
-                    pass
-                answer_box.focus_set()
-            except Exception:
-                close_window()
-                state["done"].set()
 
         try:
             self.root.after(0, show)
         except Exception:
+            if getattr(self, "_pending_question", None) is state:
+                self._pending_question = None
             return None
         while not state["done"].wait(0.1):
             if cancel is not None and cancel.is_set():
                 try:
-                    self.root.after(0, close_window)
+                    self.root.after(0, lambda s=state: self._cancel_pending_question(s))
                 except Exception:
                     pass
+                state["done"].wait(1.0)
                 return None
+        if state.get("cancelled") or state.get("answer") is None:
+            return None
         return state["answer"]
 
     def _ask_approval(self, tool, path, call, cancel):
@@ -7723,6 +9675,9 @@ class EditorApp:
         elif tool in SKILL_TOOLS:
             title = "تأیید تغییر مهارت"
             text = "اجازه می‌دهی این تغییر در مهارت‌های هوش مصنوعی انجام شود؟\n\n%s\nمهارت: %s\n%s" % (label, path, detail)
+        elif tool in MT5_TOOLS:
+            title = "تأیید کار MetaTrader 5"
+            text = "اجازه می‌دهی این کار متاتریدر ۵ انجام شود؟\n\n%s\nهدف: %s\n%s" % (label, path, detail)
         elif tool in WRITE_TOOLS and path and _is_inside(path, APP_DIR):
             title = "تأیید ویرایش خود برنامه"
             text = (
@@ -7846,6 +9801,9 @@ class EditorApp:
         elif tool == "save_user_info":
             chat_role = "فایل"
             target = "user_info.txt"
+        elif tool in MT5_TOOLS:
+            chat_role = "متاتریدر"
+            target = str(call.get("path") or call.get("expert") or "").strip() or label
         elif tool in WEB_LABELS:
             chat_role = "وب"
         else:
@@ -7862,7 +9820,10 @@ class EditorApp:
             elif cancel.is_set():
                 ok, result = False, "[خطا: پرسیدن سؤال لغو شد.]"
             else:
-                answer = self._ask_user_question(question, cancel)
+                options = call.get("options")
+                if options is None:
+                    options = call.get("choices")
+                answer = self._ask_user_question(question, cancel, options)
                 if answer is None:
                     ok = False
                     if cancel.is_set():
@@ -7871,11 +9832,10 @@ class EditorApp:
                         result = "[خطا: کاربر به سؤال جواب نداد.]"
                 else:
                     ok = True
-                    result = "پاسخ کاربر به سؤال «%s»: %s" % (question, answer)
+                    stem = split_question_options(question, options)[0]
+                    result = "پاسخ کاربر به سؤال «%s»: %s" % (stem, answer)
 
                     def _record_qa(q=question, a=answer):
-                        self.append_chat("پرسش", q)
-                        self.append_chat("شما", a)
                         self._add_history("assistant", "سؤال از کاربر: " + q)
                         self._add_history("user", a)
 
@@ -7961,6 +9921,15 @@ class EditorApp:
             else:
                 save_user_info(text)
                 ok, result = True, "[انجام شد: اطلاعات کاربر ذخیره شد.]"
+        elif tool in MT5_TOOLS:
+            if tool in MT5_ACTION_TOOLS and not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: کار متاتریدر ۵ انجام نشد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: کار متاتریدر ۵ انجام نشد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = execute_mt5_tool(call, cancel)
         elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
@@ -8320,6 +10289,10 @@ class EditorApp:
             self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
     def _finish_task(self):
+        try:
+            self._cancel_pending_question()
+        except Exception:
+            pass
         self._queue_ensure()
         items = self._queue_items
         cur = self._queue_current
@@ -8363,6 +10336,10 @@ class EditorApp:
         self.input_text.focus_set()
 
     def on_close(self):
+        try:
+            self._cancel_pending_question()
+        except Exception:
+            pass
         self.cancel_event.set()
         self._queue_abort = True
         self.root.destroy()

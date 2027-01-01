@@ -88,6 +88,51 @@ class AskUserParsingTests(unittest.TestCase):
         self.assertEqual(editor.stream_visible_text(raw), "یک لحظه صبر کن")
 
 
+class AskUserOptionParsingTests(unittest.TestCase):
+    def test_inline_numbered_question_is_split_into_choices(self):
+        stem, choices = editor.split_question_options(
+            "چه تخصصی داری؟ 1. رایانه 2. آرایشگری 3. رانندگی 4. توضیح کاربر"
+        )
+        self.assertEqual(stem, "چه تخصصی داری؟")
+        self.assertEqual(choices, ["رایانه", "آرایشگری", "رانندگی"])
+
+    def test_multiline_and_bulleted_choices(self):
+        stem, choices = editor.split_question_options(
+            "کدام شهر را می‌خواهی؟\n۱. تهران\n۲. شیراز\n۳) مشهد"
+        )
+        self.assertEqual(stem, "کدام شهر را می‌خواهی؟")
+        self.assertEqual(choices, ["تهران", "شیراز", "مشهد"])
+
+        stem, choices = editor.split_question_options(
+            "کدام زبان؟\n- پایتون\n- جاوااسکریپت\n- توضیح کاربر"
+        )
+        self.assertEqual(stem, "کدام زبان؟")
+        self.assertEqual(choices, ["پایتون", "جاوااسکریپت"])
+
+    def test_explicit_options_argument_wins_and_free_text_is_added_by_ui(self):
+        stem, choices = editor.split_question_options(
+            "چه تخصصی داری؟",
+            ["رایانه", "آرایشگری", "رانندگی", "توضیح کاربر"],
+        )
+        self.assertEqual(stem, "چه تخصصی داری؟")
+        self.assertEqual(choices, ["رایانه", "آرایشگری", "رانندگی"])
+
+    def test_options_string_and_duplicates_and_limit(self):
+        _, choices = editor.split_question_options("کدام؟", "اول | دوم | اول")
+        self.assertEqual(choices, ["اول", "دوم"])
+        _, many = editor.split_question_options(
+            "کدام؟", ["گزینه %d" % i for i in range(20)]
+        )
+        self.assertEqual(len(many), editor.MAX_QUESTION_OPTIONS)
+        self.assertEqual(editor.FREE_TEXT_OPTION, "توضیح کاربر")
+
+    def test_plain_question_has_no_choices(self):
+        self.assertEqual(
+            editor.split_question_options("نام پروژه چیست؟"),
+            ("نام پروژه چیست؟", []),
+        )
+
+
 class AskUserToolTests(unittest.TestCase):
     class Root:
         def after(self, delay, fn):
@@ -106,25 +151,63 @@ class AskUserToolTests(unittest.TestCase):
         app.history_added = []
         app.append_chat = lambda role, text: app.chats.append((role, text))
         app.append_step = lambda text, status: app.steps.append((text, status))
-        app._set_activity = lambda *a, **k: None
+        app._show_tool_activity = lambda *a, **k: None
         app._add_history = lambda role, content: app.history_added.append((role, content))
         app.asked_questions = []
         app._ask_approval = lambda *a, **k: self.fail("ask_user must not ask approval")
         app._ensure_access = lambda *a, **k: self.fail("ask_user must not ask access")
-        app._ask_user_question = lambda q, c: app.asked_questions.append(q) or answer
+        app._ask_user_question = (
+            lambda question, cancel, options=None:
+            app.asked_questions.append((question, options)) or answer
+        )
         return app
 
-    def test_ask_user_returns_answer_and_records_chat(self):
+    def test_ask_user_returns_answer_and_records_question_in_history(self):
         app = self.make_app("گزینهٔ دوم")
         result = app._handle_tool(
             {"tool": "ask_user", "question": "کدام گزینه را می‌خواهی؟"},
             threading.Event(),
         )
         self.assertIn("گزینهٔ دوم", result)
-        self.assertEqual(app.asked_questions, ["کدام گزینه را می‌خواهی؟"])
-        self.assertIn(("پرسش", "کدام گزینه را می‌خواهی؟"), app.chats)
-        self.assertIn(("شما", "گزینهٔ دوم"), app.chats)
-        self.assertIn(("user", "گزینهٔ دوم"), app.history_added)
+        self.assertIn("کدام گزینه را می‌خواهی؟", result)
+        self.assertEqual(app.asked_questions, [("کدام گزینه را می‌خواهی؟", None)])
+        # The question bubble and the user's answer bubble are drawn by the
+        # in-chat UI itself; _handle_tool only adds its own tool result bubble.
+        self.assertEqual(len(app.chats), 1)
+        self.assertEqual(app.chats[0][0], "پرسش")
+        self.assertIn("گزینهٔ دوم", app.chats[0][1])
+        self.assertEqual(
+            app.history_added,
+            [
+                ("assistant", "سؤال از کاربر: کدام گزینه را می‌خواهی؟"),
+                ("user", "گزینهٔ دوم"),
+            ],
+        )
+
+    def test_options_are_passed_to_the_in_chat_question(self):
+        app = self.make_app("رایانه")
+        result = app._handle_tool(
+            {
+                "tool": "ask_user",
+                "question": "چه تخصصی داری؟",
+                "options": ["رایانه", "آرایشگری", "رانندگی", "توضیح کاربر"],
+            },
+            threading.Event(),
+        )
+        self.assertIn("رایانه", result)
+        self.assertIn("چه تخصصی داری؟", result)
+        self.assertEqual(
+            app.asked_questions,
+            [("چه تخصصی داری؟", ["رایانه", "آرایشگری", "رانندگی", "توضیح کاربر"])],
+        )
+
+    def test_choices_alias_is_passed_as_options(self):
+        app = self.make_app("دوم")
+        app._handle_tool(
+            {"tool": "ask_user", "question": "کدام؟", "choices": ["اول", "دوم"]},
+            threading.Event(),
+        )
+        self.assertEqual(app.asked_questions, [("کدام؟", ["اول", "دوم"])])
 
     def test_empty_question_is_an_error(self):
         app = self.make_app()
@@ -140,6 +223,15 @@ class AskUserToolTests(unittest.TestCase):
         self.assertTrue(result.startswith("[خطا"))
         self.assertIn("جواب نداد", result)
 
+    def test_cancelled_task_does_not_show_the_question(self):
+        app = self.make_app("بله")
+        cancel = threading.Event()
+        cancel.set()
+        result = app._handle_tool({"tool": "ask_user", "question": "سؤال؟"}, cancel)
+        self.assertTrue(result.startswith("[خطا"))
+        self.assertIn("لغو شد", result)
+        self.assertEqual(app.asked_questions, [])
+
     def test_question_is_cleaned_of_bidi_marks(self):
         app = self.make_app("بله")
         result = app._handle_tool(
@@ -147,7 +239,7 @@ class AskUserToolTests(unittest.TestCase):
             threading.Event(),
         )
         self.assertIn("بله", result)
-        self.assertEqual(app.asked_questions, ["سؤال؟"])
+        self.assertEqual(app.asked_questions, [("سؤال؟", None)])
 
 
 class AskUserLoopTests(unittest.TestCase):

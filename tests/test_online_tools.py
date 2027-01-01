@@ -159,6 +159,9 @@ class ToolSpecTests(unittest.TestCase):
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
                 "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
+                "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
+                "read_mt5_file", "write_mt5_file", "edit_mt5_file",
+                "compile_mql5", "run_mt5_backtest",
             ],
         )
 
@@ -168,7 +171,7 @@ class ToolSpecTests(unittest.TestCase):
 
     def test_all_specs(self):
         specs = editor.build_online_tool_specs(True, True)
-        self.assertEqual(len(specs), 17)
+        self.assertEqual(len(specs), 26)
         for spec in specs:
             self.assertEqual(spec["type"], "function")
             fn = spec["function"]
@@ -191,7 +194,7 @@ class ToolSpecTests(unittest.TestCase):
         self.assertEqual(
             self.names(both)[0], "ask_user"
         )
-        self.assertEqual(len(both), 18)
+        self.assertEqual(len(both), 27)
 
     def test_parse_tool_arguments(self):
         self.assertEqual(editor._parse_tool_arguments({"path": "a"}), {"path": "a"})
@@ -812,6 +815,9 @@ class ToolLoopTests(OnlineTestCase):
                 "make_dir", "list_installed_apps", "open_path", "run_command",
                 "winget_install", "winget_uninstall",
                 "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
+                "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
+                "read_mt5_file", "write_mt5_file", "edit_mt5_file",
+                "compile_mql5", "run_mt5_backtest",
             ],
         )
         sys_msg = first_body["messages"][0]

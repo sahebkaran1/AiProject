@@ -9,3 +9,6 @@ tools/conversations.json
 tools/command_log.jsonl
 tools/skills_config.json
 tools/user_info.txt
+tools/mt5_config.json
+tools/mt5_backups/
+tools/mt5_runs/
