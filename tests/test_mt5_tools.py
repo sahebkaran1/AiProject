@@ -1251,6 +1251,130 @@ class Mt5BacktestTests(Mt5TreeCase):
         self.assertIn("پوشهٔ داده", msg)
         self.assertEqual(runner.calls, [])
 
+    def test_backtest_with_set_and_inputs_writes_ini_and_conclusion(self):
+        self.make_expert()
+        self.write_mql5(
+            "Profiles\\Tester\\preset.set",
+            "buyActive=true||false||0||true||N\n",
+            encoding="utf-16-le",
+        )
+
+        def on_run(runner, cmd, cwd, output_path):
+            ini_text = read_text(cmd[1][len("/config:"):])
+            report_name = [
+                line.split("=", 1)[1]
+                for line in ini_text.splitlines()
+                if line.startswith("Report=")
+            ][0]
+            write_bytes(
+                os.path.join(self.data, report_name + ".htm"),
+                (
+                    "<html><body>Total Net Profit: 4 322.27<br>"
+                    "Profit Factor: 2.64<br>Total Trades: 36<br>"
+                    "Balance Drawdown Maximal: 732.55 (7.03%)<br>"
+                    "Profit Trades (% of total): 24 (66.67%)</body></html>"
+                ).encode("utf-8"),
+            )
+
+        runner = FakeProcessRunner(self, on_run)
+        ok, msg = self.run_backtest(
+            {
+                "tool": "run_mt5_backtest",
+                "expert": "MyEA",
+                "set": "preset",
+                "inputs": {"buyActive": False, "tradeMagic": 123},
+            },
+            runner,
+        )
+        self.assertTrue(ok, msg)
+        ini_text = read_text(runner.calls[0]["cmd"][1][len("/config:"):])
+        lines = ini_text.splitlines()
+        self.assertIn("ExpertParameters=preset.set", lines)
+        self.assertIn("[TesterInputs]", lines)
+        self.assertIn("buyActive=false", lines)
+        self.assertIn("tradeMagic=123", lines)
+        self.assertLess(lines.index("[TesterInputs]"), lines.index("buyActive=false"))
+        self.assertIn("ست استفاده‌شده: preset.set", msg)
+        self.assertIn("buyActive", msg)
+        self.assertIn("نتیجه‌گیری:", msg)
+        self.assertIn("سود خالص مثبت", msg)
+        self.assertIn("7.03%", msg)
+
+    def test_backtest_inputs_accept_json_string(self):
+        self.make_expert()
+        runner = FakeProcessRunner(self)
+        ok, _msg = self.run_backtest(
+            {
+                "tool": "run_mt5_backtest",
+                "expert": "MyEA",
+                "inputs": '{"buyActive": false, "note": "x"}',
+            },
+            runner,
+        )
+        self.assertFalse(ok)  # no report from the fake runner
+        ini_text = read_text(runner.calls[0]["cmd"][1][len("/config:"):])
+        self.assertIn("buyActive=false", ini_text)
+        self.assertIn("note=x", ini_text)
+
+    def test_backtest_set_and_inputs_validation(self):
+        self.make_expert()
+        self.write_mql5("Profiles\\Tester\\notes.txt", "x")
+        runner = FakeProcessRunner(self)
+        base = {"tool": "run_mt5_backtest", "expert": "MyEA"}
+        cases = [
+            ({"set": "missing"}, "فایل ست پیدا نشد"),
+            ({"set": "..\\..\\evil.set"}, "داخل پوشهٔ MQL5\\Profiles\\Tester"),
+            ({"set": "notes.txt"}, "پسوند .set"),
+            ({"inputs": {"bad name": 1}}, "نام ورودی"),
+            ({"inputs": {"x": "a\nb"}}, "مقدار ورودی"),
+            ({"inputs": "not json"}, "آبجکت JSON"),
+        ]
+        for extra, expected in cases:
+            call = dict(base)
+            call.update(extra)
+            ok, msg = self.run_backtest(call, runner)
+            self.assertFalse(ok, extra)
+            self.assertIn(expected, msg, extra)
+        self.assertEqual(runner.calls, [])
+
+    def test_backtest_refuses_when_terminal_is_running(self):
+        self.make_expert()
+        runner = FakeProcessRunner(self)
+        with mock.patch.object(
+            editor, "_mt5_running_terminal_paths",
+            return_value=[self.info["terminal"]],
+        ):
+            ok, msg = self.run_backtest(
+                {"tool": "run_mt5_backtest", "expert": "MyEA"}, runner
+            )
+        self.assertFalse(ok)
+        self.assertIn("الان باز است", msg)
+        self.assertEqual(runner.calls, [])
+
+    def test_backtest_finds_report_in_tester_profile_folder(self):
+        self.make_expert()
+
+        def on_run(runner, cmd, cwd, output_path):
+            ini_text = read_text(cmd[1][len("/config:"):])
+            report_name = [
+                line.split("=", 1)[1]
+                for line in ini_text.splitlines()
+                if line.startswith("Report=")
+            ][0]
+            folder = os.path.join(self.mql5, "Profiles", "Tester")
+            os.makedirs(folder, exist_ok=True)
+            write_bytes(
+                os.path.join(folder, report_name + ".htm"),
+                "<html><body>Total Net Profit: 10<br>Total Trades: 2</body></html>".encode("utf-8"),
+            )
+
+        runner = FakeProcessRunner(self, on_run)
+        ok, msg = self.run_backtest(
+            {"tool": "run_mt5_backtest", "expert": "MyEA"}, runner
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn(os.path.join("Profiles", "Tester"), msg)
+
     def test_find_report_prefers_expected_format(self):
         with open(os.path.join(self.data, "r1.htm"), "w", encoding="utf-8") as f:
             f.write("htm")
@@ -1281,6 +1405,33 @@ class Mt5BacktestTests(Mt5TreeCase):
         self.assertIn("Sharpe Ratio: 0.91", joined)
         self.assertEqual(
             editor._mt5_report_summary(os.path.join(self.data, "nope.htm")), []
+        )
+
+    def test_report_conclusion_for_profitable_and_zero_trade_reports(self):
+        report = os.path.join(self.data, "good.htm")
+        with open(report, "w", encoding="utf-8") as f:
+            f.write(
+                "<html><body>Total Net Profit: 4 322.27<br>"
+                "Profit Factor: 2.64<br>Total Trades: 36<br>"
+                "Balance Drawdown Maximal: 732.55 (7.03%)</body></html>"
+            )
+        conclusion = "\n".join(editor._mt5_report_conclusion(report))
+        self.assertIn("سود خالص مثبت", conclusion)
+        self.assertIn("36 معامله", conclusion)
+        self.assertIn("7.03%", conclusion)
+        self.assertNotIn("هیچ معامله‌ای", conclusion)
+
+        empty = os.path.join(self.data, "empty.htm")
+        with open(empty, "w", encoding="utf-8") as f:
+            f.write(
+                "<html><body>Total Net Profit: 0<br>"
+                "Profit Factor: 0<br>Total Trades: 0<br>"
+                "Balance Drawdown Maximal: 0.00 (0.00%)</body></html>"
+            )
+        empty_conclusion = "\n".join(editor._mt5_report_conclusion(empty))
+        self.assertIn("هیچ معامله‌ای انجام نشد", empty_conclusion)
+        self.assertEqual(
+            editor._mt5_report_conclusion(os.path.join(self.data, "nope.htm")), []
         )
 
 
@@ -1504,6 +1655,9 @@ class Mt5ApprovalAndHandleToolTests(unittest.TestCase):
             fn()
 
     def make_app(self, approve=True, access=True):
+        patcher = mock.patch.object(editor, "detect_mt5_versions", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
         app = editor.EditorApp.__new__(editor.EditorApp)
         app.root = self.Root()
         app._web_data_seen = False
@@ -1719,6 +1873,202 @@ class Mt5ApprovalAndHandleToolTests(unittest.TestCase):
         cancel.set()
         self.assertFalse(app._ask_approval("compile_mql5", "Experts\\A.mq5", call, cancel))
         self.assertEqual(asked, [])
+
+
+class Mt5FolderSetupTests(Mt5TreeCase):
+    class Root:
+        def after(self, delay, fn):
+            fn()
+
+    def make_app(self):
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = self.Root()
+        app._web_data_seen = False
+        app.file_access_var = FakeVar(True)
+        app.web_access_var = FakeVar(False)
+        app.internet_var = FakeVar(False)
+        app.work_dir = lambda: editor.BASE_DIR
+        app.append_chat = lambda role, text: None
+        app.append_step = lambda text, status: None
+        app._show_tool_activity = lambda *a, **k: None
+        app._set_activity = lambda *a, **k: None
+        app._ask_approval = lambda *a, **k: True
+        app._ask_user_question = (
+            lambda question, cancel=None, options=None: None
+        )
+        return app
+
+    def test_config_from_install_folder_and_terminal_exe(self):
+        cfg, err = editor.mt5_config_from_folder(self.term)
+        self.assertIsNone(err)
+        self.assertEqual(cfg["terminal_dir"], self.term)
+        cfg, err = editor.mt5_config_from_folder(
+            os.path.join(self.term, "terminal64.exe")
+        )
+        self.assertIsNone(err)
+        self.assertEqual(cfg["terminal_dir"], self.term)
+
+    def test_config_from_wrong_folder_is_an_error(self):
+        wrong = os.path.join(self.tmp, "empty")
+        os.makedirs(wrong)
+        cfg, err = editor.mt5_config_from_folder(wrong)
+        self.assertIsNone(cfg)
+        self.assertIn("terminal64.exe", err)
+
+    def test_open_mt5_with_path_saves_setting_and_launches(self):
+        new_term, _, _ = self.make_tree(
+            root=os.path.join(self.tmp, "new"), name="NewMT5"
+        )
+        launched = []
+        with mock.patch.object(
+            editor,
+            "_mt5_launch_detached",
+            side_effect=lambda argv, cwd=None: launched.append(list(argv)),
+        ):
+            ok, msg = editor.execute_mt5_tool(
+                {"tool": "open_mt5", "path": new_term}
+            )
+        self.assertTrue(ok, msg)
+        self.assertEqual(editor.load_mt5_config()["terminal_dir"], new_term)
+        self.assertEqual(
+            launched[0][0], os.path.join(new_term, "terminal64.exe")
+        )
+
+    def test_open_mt5_asks_folder_when_missing_and_retries(self):
+        new_term, _, _ = self.make_tree(
+            root=os.path.join(self.tmp, "ask"), name="AskedMT5"
+        )
+        app = self.make_app()
+        asked = []
+        app._ask_mt5_folder = lambda cancel: asked.append(1) or new_term
+        launched = []
+        real_detect = editor.detect_mt5
+
+        def detect(config=None):
+            return real_detect(
+                config=editor.load_mt5_config() if config is None else config,
+                env={}, appdata_dir="", origins_dir="", search_dirs=[],
+            )
+
+        with mock.patch.object(editor, "detect_mt5_versions", return_value=[]):
+            with mock.patch.object(editor, "detect_mt5", side_effect=detect):
+                with mock.patch.object(
+                    editor,
+                    "_mt5_launch_detached",
+                    side_effect=lambda argv, cwd=None: launched.append(list(argv)),
+                ):
+                    result = app._handle_tool(
+                        {"tool": "open_mt5"}, threading.Event()
+                    )
+        self.assertIn("MetaTrader 5 باز شد", result)
+        self.assertEqual(asked, [1])
+        self.assertEqual(editor.load_mt5_config()["terminal_dir"], new_term)
+        self.assertEqual(
+            launched[0][0], os.path.join(new_term, "terminal64.exe")
+        )
+
+    def test_detect_mt5_versions_finds_all_install_folders(self):
+        term1 = self.term
+        term2, _, _ = self.make_tree(root=os.path.join(self.tmp, "v2"), name="MT5v2")
+        versions = editor.detect_mt5_versions(
+            config={"terminal_dir": term1},
+            env={"MT5_TERMINAL_DIR": term2},
+            appdata_dir="", origins_dir="", search_dirs=[],
+        )
+        self.assertEqual(
+            [editor._mt5_path_key(v) for v in versions],
+            [editor._mt5_path_key(term1), editor._mt5_path_key(term2)],
+        )
+        # The same folder in config and environment is listed once.
+        versions = editor.detect_mt5_versions(
+            config={"terminal_dir": term1},
+            env={"MT5_TERMINAL_DIR": term1},
+            appdata_dir="", origins_dir="", search_dirs=[],
+        )
+        self.assertEqual(len(versions), 1)
+
+    def test_open_mt5_asks_when_several_versions_and_launches_chosen(self):
+        term1 = self.term
+        term2, _, _ = self.make_tree(root=os.path.join(self.tmp, "v2"), name="MT5v2")
+        app = self.make_app()
+        asked = []
+
+        def fake_ask(question, cancel, options=None):
+            asked.append((question, list(options or [])))
+            return term2
+
+        app._ask_user_question = fake_ask
+        launched = []
+        with mock.patch.object(
+            editor, "detect_mt5_versions", return_value=[term1, term2]
+        ):
+            with mock.patch.object(
+                editor,
+                "_mt5_launch_detached",
+                side_effect=lambda argv, cwd=None: launched.append(list(argv)),
+            ):
+                result = app._handle_tool({"tool": "open_mt5"}, threading.Event())
+        self.assertIn("MetaTrader 5 باز شد", result)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("2 نسخه", asked[0][0])
+        self.assertEqual(asked[0][1], [term1, term2])
+        self.assertEqual(
+            launched[0][0], os.path.join(term2, "terminal64.exe")
+        )
+
+    def test_open_mt5_no_version_chosen_does_not_launch(self):
+        term1 = self.term
+        term2, _, _ = self.make_tree(root=os.path.join(self.tmp, "v2"), name="MT5v2")
+        app = self.make_app()
+        app._ask_user_question = lambda *a, **k: None
+        with mock.patch.object(
+            editor, "detect_mt5_versions", return_value=[term1, term2]
+        ):
+            with mock.patch.object(editor, "_mt5_launch_detached") as launch:
+                result = app._handle_tool({"tool": "open_mt5"}, threading.Event())
+        self.assertIn("انتخاب نکرد", result)
+        launch.assert_not_called()
+
+    def test_open_mt5_single_version_runs_without_question(self):
+        app = self.make_app()
+        app._ask_user_question = mock.Mock(
+            side_effect=AssertionError("must not ask with one version")
+        )
+        launched = []
+        with mock.patch.object(
+            editor, "detect_mt5_versions", return_value=[self.term]
+        ):
+            with mock.patch.object(editor, "detect_mt5", return_value=self.info):
+                with mock.patch.object(
+                    editor,
+                    "_mt5_launch_detached",
+                    side_effect=lambda argv, cwd=None: launched.append(list(argv)),
+                ):
+                    result = app._handle_tool(
+                        {"tool": "open_mt5"}, threading.Event()
+                    )
+        self.assertIn("MetaTrader 5 باز شد", result)
+        self.assertEqual(len(launched), 1)
+        app._ask_user_question.assert_not_called()
+
+    def test_no_folder_answer_keeps_the_not_found_error(self):
+        app = self.make_app()
+        app._ask_mt5_folder = lambda cancel: None
+        real_detect = editor.detect_mt5
+
+        def detect(config=None):
+            return real_detect(
+                config=editor.load_mt5_config() if config is None else config,
+                env={}, appdata_dir="", origins_dir="", search_dirs=[],
+            )
+
+        with mock.patch.object(editor, "detect_mt5_versions", return_value=[]):
+            with mock.patch.object(editor, "detect_mt5", side_effect=detect):
+                result = app._handle_tool(
+                    {"tool": "open_mt5"}, threading.Event()
+                )
+        self.assertIn("پیدا نشد", result)
+        self.assertEqual(editor.load_mt5_config()["terminal_dir"], "")
 
 
 if __name__ == "__main__":

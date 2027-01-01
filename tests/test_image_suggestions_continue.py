@@ -560,6 +560,67 @@ class StopThenContinueTests(AppHarness):
         self.drain()
         self.assertEqual(self.statuses(), ["done"])
 
+    def test_stop_pauses_and_same_button_continues_pending_items(self):
+        self.submit("A")
+        self.submit("B")
+        self.submit("C")
+        self.app.stop()
+        self.app._finish_task()
+        self.assertFalse(self.app.busy)
+        self.assertTrue(self.app._paused)
+        self.assertTrue(self.app._has_paused_work())
+        self.assertEqual(self.statuses(), ["stopped", "pending", "pending"])
+        # The stop button now acts as «ادامه».
+        self.app._on_stop_or_resume()
+        self.assertTrue(self.app.busy)
+        self.assertFalse(self.app._paused)
+        self.drain()
+        self.assertEqual(self.launched_messages(), ["A", "B", "C"])
+        self.assertEqual(self.statuses(), ["stopped", "done", "done"])
+        self.assertFalse(self.app._has_paused_work())
+
+    def test_resume_button_reruns_stopped_single_task_with_hint(self):
+        self.submit("A")
+        self.app.stop()
+        self.app._finish_task()
+        self.assertTrue(self.app._paused)
+        self.assertEqual(self.statuses(), ["stopped"])
+        self.app._on_stop_or_resume()
+        self.assertTrue(self.app.busy)
+        msgs = self.launched_messages()
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[1].startswith("A\n\n"))
+        self.assertIn(editor.CONTINUE_HINT, msgs[1])
+        self.drain()
+        self.assertEqual(self.statuses(), ["done"])
+        self.assertFalse(self.app._has_paused_work())
+
+    def test_new_task_after_pause_starts_a_fresh_run(self):
+        self.submit("A")
+        self.submit("B")
+        self.app.stop()
+        self.app._finish_task()
+        self.assertTrue(self.app._paused)
+        self.submit("X")
+        self.assertTrue(self.app.busy)
+        self.assertEqual([it["text"] for it in self.app._queue_items], ["X"])
+        self.drain()
+        self.assertEqual(self.launched_messages(), ["A", "X"])
+        self.assertEqual(self.statuses(), ["done"])
+
+    def test_jump_to_specific_task_continues_it_after_pause(self):
+        self.submit("A")
+        self.submit("B")
+        self.submit("C")
+        self.app.stop()
+        self.app._finish_task()
+        self.assertTrue(self.app._paused)
+        self.submit("برو به فرمان ۳")
+        self.assertTrue(self.app.busy)
+        self.drain()
+        self.assertEqual(self.launched_messages(), ["A", "C"])
+        self.assertFalse(self.app._paused)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -75,14 +75,18 @@ FILE_TOOL_SYSTEM = (
     "winget_uninstall (package و timeout)، "
     "list_skills (query)، write_skill (name و content و enabled)، "
     "set_skill_enabled (name و enabled)، ask_user (question و options اختیاری)، save_user_info (text)، "
-    "mt5_status (بدون آرگومان)، open_mt5 (بدون آرگومان)، open_metaeditor (path)، "
+    "manage_online_config (action و name و base_url و model و api_key و enabled)، "
+    "mt5_status (بدون آرگومان)، open_mt5 (path اختیاری)، open_metaeditor (path)، "
     "list_mt5_files (path و recursive و ext)، read_mt5_file (path)، write_mt5_file (path و content)، "
     "edit_mt5_file (path و old و new)، compile_mql5 (path)، "
-    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout). "
+    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs). "
     "هر بار فقط یک ابزار را صدا بزن. "
     "برای کار با متاتریدر ۵ و کدنویسی MQL5 از ابزارهای mt5 استفاده کن؛ "
     "ابتدا با mt5_status مسیر نصب و پوشهٔ MQL5 را ببین، مسیر فایل‌ها را نسبت به پوشهٔ MQL5 بنویس "
     "(مثلاً Experts\\MyEA.mq5)، بعد از تغییر با compile_mql5 کامپایل کن و برای بک‌تست از run_mt5_backtest استفاده کن. "
+    "برای عوض‌کردن ست (تنظیمات ورودی اکسپرت) در بک‌تست، نام فایل ست را در set بده "
+    "(فایل‌های ست در MQL5\\Profiles\\Tester هستند؛ فهرستشان با list_mt5_files path=Profiles\\Tester ext=set) "
+    "یا مقدار ورودی‌ها را در inputs بده. "
     "برای جست‌وجو، ساختن، ویرایش یا فعال کردن مهارت‌های خودت از ابزارهای مهارت استفاده کن؛ "
     "پوشهٔ skills همیشه با این ابزارها در دسترس است. "
     "برای ذخیرهٔ اطلاعات کاربر (نام، ترجیحات، واقعیت‌ها) از save_user_info استفاده کن. "
@@ -129,6 +133,7 @@ TOOL_NAMES = (
     "edit_file", "list_dir", "make_dir", "list_installed_apps",
     "open_path", "run_command", "winget_install", "winget_uninstall",
     "list_skills", "write_skill", "set_skill_enabled", "ask_user", "save_user_info",
+    "manage_online_config",
     "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
     "read_mt5_file", "write_mt5_file", "edit_mt5_file", "compile_mql5",
     "run_mt5_backtest",
@@ -143,7 +148,8 @@ ARG_NAME = {
     "open_path": "target", "run_command": "command", "winget_install": "package",
     "winget_uninstall": "package", "list_skills": "query", "write_skill": "name",
     "set_skill_enabled": "name", "ask_user": "question",
-    "save_user_info": "text", "mt5_status": "", "open_mt5": "",
+    "save_user_info": "text", "manage_online_config": "action",
+    "mt5_status": "", "open_mt5": "",
     "open_metaeditor": "path", "list_mt5_files": "path",
     "read_mt5_file": "path", "write_mt5_file": "path",
     "edit_mt5_file": "path", "compile_mql5": "path",
@@ -175,6 +181,7 @@ ASK_USER_GUIDE = (
     "اگر پاسخ چند گزینهٔ مشخص دارد، گزینه‌ها را در فیلد options به صورت فهرست ۲ تا ۸ گزینهٔ کوتاه بده "
     '(مثلاً options: ["رایانه", "آرایشگری", "رانندگی"])؛ '
     "گزینهٔ «توضیح کاربر» را خودت اضافه نکن، برنامه آن را برای پاسخ آزاد کاربر اضافه می‌کند. "
+    "اگر از کاربر مسیر یا پوشه یا آدرس پوشه می‌خواهی، یک گزینه مثل «انتخاب پوشه» در options بگذار؛ با کلیک روی آن پنجرهٔ انتخاب پوشه باز می‌شود و مسیر انتخاب‌شده پاسخ کاربر می‌شود. "
     "سؤال و گزینه‌ها در خود چت نمایش داده می‌شوند و کاربر با کلیک روی گزینه یا نوشتن پاسخ در کادر پایین جواب می‌دهد؛ گزینهٔ «توضیح کاربر» هم برای پاسخ آزاد در همان حباب پرسش هست. "
     "بعد از گرفتن پاسخ کاربر، کار را از همان جا ادامه بده. "
     "برای پرسش‌های سادهٔ معمولی می‌توانی در پاسخ نهایی هم از کاربر بپرسی. "
@@ -192,6 +199,38 @@ ASK_TOOL_SYSTEM = (
     "[[/FILE_TOOL]]\n"
     "گزینهٔ «توضیح کاربر» را در options ننویس؛ برنامه خودش گزینهٔ پاسخ آزاد را اضافه می‌کند.\n"
     + ASK_USER_GUIDE
+)
+
+MT5_LOCAL_SYSTEM = (
+    "ابزارهای MetaTrader 5 همیشه در دسترس‌اند، حتی وقتی تیک «فایل» خاموش است؛ "
+    "برای اجرای آن‌ها برنامه یک بار از کاربر اجازه می‌پرسد. "
+    "اگر کاربر خواست MetaTrader 5 باز شود، فقط این بلوک را بنویس:\n"
+    "[[FILE_TOOL]]\n"
+    '{"tool": "open_mt5"}\n'
+    "[[/FILE_TOOL]]\n"
+    "ابزارهای دیگر MetaTrader 5: mt5_status (بدون آرگومان)، open_metaeditor (path)، "
+    "list_mt5_files (path و recursive و ext)، read_mt5_file (path)، write_mt5_file (path و content)، "
+    "edit_mt5_file (path و old و new)، compile_mql5 (path)، "
+    "run_mt5_backtest (expert و symbol و period و from و to و deposit و currency و leverage و model و optimization و timeout و set و inputs). "
+    "برای تعویض ست (تنظیمات ورودی اکسپرت) در بک‌تست، نام فایل ست را در set بده "
+    "(فایل‌های ست در MQL5\\Profiles\\Tester هستند) یا مقدار ورودی‌ها را در inputs بده. "
+    "اگر MetaTrader 5 پیدا نشد، برنامه خودش پوشهٔ نصب را در چت از کاربر می‌پرسد و دوباره تلاش می‌کند. "
+    "بعد از دیدن نتیجه، ادامه بده یا جواب نهایی را بنویس."
+)
+
+CONFIG_TOOL_SYSTEM = (
+    "برای دیدن یا تغییر تنظیمات API آنلاین از ابزار manage_online_config استفاده کن. "
+    "اگر کاربر گفت یک API یا سرویس جدید به تنظیمات اضافه شود، آدرس، مدل، نام و کلید را از حرف او بردار "
+    "و بلافاصله این ابزار را صدا بزن؛ لازم نیست فایل تنظیمات را دستی پیدا یا ویرایش کنی. "
+    "فقط این بلوک را بنویس:\n"
+    "[[FILE_TOOL]]\n"
+    '{"tool": "manage_online_config", "action": "add", "name": "نام سرویس", "base_url": "https://...", "model": "نام مدل", "api_key": "کلید در صورت وجود"}\n'
+    "[[/FILE_TOOL]]\n"
+    "کارهای مجاز: list (نمایش تنظیمات)، add (افزودن سرویس)، update (ویرایش سرویس با name)، delete (حذف با name)، "
+    "set_enabled (فعال یا غیرفعال کردن با name و enabled)، activate و deactivate (فعال یا غیرفعال کردن AI آنلاین). "
+    "اگر کاربر خواست سرویس فعال شود، action=activate را هم صدا بزن. "
+    "اگر اطلاعات لازم (مثل آدرس یا نام مدل) کم بود، از کاربر بپرس. "
+    "کلید API را در پاسخ تکرار نکن.\n"
 )
 
 WEB_LABELS = {
@@ -218,6 +257,7 @@ TOOL_LABELS = {
     "set_skill_enabled": "فعال یا غیرفعال کردن مهارت",
     "ask_user": "پرسیدن سؤال از کاربر",
     "save_user_info": "ذخیرهٔ اطلاعات کاربر",
+    "manage_online_config": "مدیریت تنظیمات API آنلاین",
     "mt5_status": "بررسی وضعیت متاتریدر ۵",
     "open_mt5": "باز کردن متاتریدر ۵",
     "open_metaeditor": "باز کردن MetaEditor",
@@ -231,6 +271,26 @@ TOOL_LABELS = {
 
 # Tool that only asks the user something; always available, no file/web access needed.
 ASK_TOOLS = ("ask_user",)
+
+# Assistant-managed online API settings tool; always available, every change
+# needs explicit user approval, and direct file tools still cannot touch the config.
+CONFIG_TOOL_NAME = "manage_online_config"
+CONFIG_TOOLS = (CONFIG_TOOL_NAME,)
+CONFIG_ACTIONS = (
+    "list", "add", "update", "delete", "set_enabled", "activate", "deactivate",
+)
+CONFIG_WRITE_ACTIONS = (
+    "add", "update", "delete", "set_enabled", "activate", "deactivate",
+)
+CONFIG_ACTION_LABELS = {
+    "list": "نمایش تنظیمات API",
+    "add": "افزودن سرویس API",
+    "update": "ویرایش سرویس API",
+    "delete": "حذف سرویس API",
+    "set_enabled": "فعال یا غیرفعال کردن سرویس API",
+    "activate": "فعال‌سازی AI آنلاین",
+    "deactivate": "غیرفعال‌سازی AI آنلاین",
+}
 
 # MetaTrader 5 tools (MQL5 files, compile, backtest, terminal). They need file access.
 MT5_TOOLS = (
@@ -293,6 +353,7 @@ CHAT_ROLE_STYLES = {
     "سیستم": ("سیستم", "#ffffff", "#475569", "#334155", "tool"),
     "اینترنت": ("اینترنت", "#f0fdf4", "#15803d", "#334155", "tool"),
     "مهارت": ("مهارت", "#faf5ff", "#7c3aed", "#334155", "tool"),
+    "تنظیمات": ("تنظیمات API", "#f5f3ff", "#6d28d9", "#334155", "tool"),
 }
 CHAT_DEFAULT_STYLE = ("ابزار", "#ffffff", "#475569", "#334155", "tool")
 CHAT_CARD_BORDERS = {"user": "#c7d2fe", "model": UI_BORDER, "tool": UI_BORDER}
@@ -965,11 +1026,22 @@ def _clean_provider(item, fallback_name=""):
 
 def normalize_online_config(data):
     """Accept the new providers list and the old single-provider file."""
-    cfg = {"use_online": False, "providers": [], "local_model": ""}
+    cfg = {
+        "use_online": False,
+        "providers": [],
+        "local_model": "",
+        "last_used": {"name": "", "model": ""},
+    }
     if not isinstance(data, dict):
         return cfg
     cfg["use_online"] = bool(data.get("use_online"))
     cfg["local_model"] = str(data.get("local_model") or "").strip()
+    last = data.get("last_used")
+    if isinstance(last, dict):
+        cfg["last_used"] = {
+            "name": str(last.get("name") or "").strip(),
+            "model": str(last.get("model") or "").strip(),
+        }
     items = data.get("providers")
     if isinstance(items, list):
         for item in items:
@@ -991,7 +1063,38 @@ def load_online_config():
             data = json.load(f)
     except Exception:
         data = {}
-    return normalize_online_config(data)
+    cfg = normalize_online_config(data)
+    _sync_last_online_used(cfg)
+    return cfg
+
+
+def _sync_last_online_used(cfg):
+    """Restore the provider that answered last, only if it is still enabled."""
+    LAST_ONLINE_USED["name"] = ""
+    LAST_ONLINE_USED["model"] = ""
+    if not isinstance(cfg, dict):
+        return
+    last = cfg.get("last_used")
+    if not isinstance(last, dict):
+        return
+    name = strip_bidi_marks(str(last.get("name") or "")).strip()
+    model = str(last.get("model") or "").strip()
+    if not (name or model):
+        return
+    for p in cfg.get("providers") or []:
+        if not isinstance(p, dict) or not p.get("enabled", True):
+            continue
+        p_name = strip_bidi_marks(
+            str(p.get("name") or p.get("model") or "API")
+        ).strip()
+        p_model = str(p.get("model") or "").strip()
+        if (
+            (not name or p_name.lower() == name.lower())
+            and (not model or p_model.lower() == model.lower())
+        ):
+            LAST_ONLINE_USED["name"] = p_name
+            LAST_ONLINE_USED["model"] = p_model
+            return
 
 
 def save_online_config(cfg, quiet=False):
@@ -1012,6 +1115,12 @@ def save_online_config(cfg, quiet=False):
             "providers": providers,
             "local_model": str((cfg or {}).get("local_model") or "").strip(),
         }
+        last = {
+            "name": str(LAST_ONLINE_USED.get("name") or "").strip(),
+            "model": str(LAST_ONLINE_USED.get("model") or "").strip(),
+        }
+        if last["name"] or last["model"]:
+            data["last_used"] = last
         tmp_path = CONFIG_PATH + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
@@ -1021,6 +1130,165 @@ def save_online_config(cfg, quiet=False):
         if not quiet:
             messagebox.showerror("خطا", "ذخیره تنظیمات ناموفق بود: " + str(exc))
         return False
+
+
+def _valid_online_base_url(base_url):
+    """True for a plausible http(s) API base address."""
+    endpoint = online_endpoint(base_url)
+    if not re.match(r"^https?://", endpoint, re.I):
+        return False
+    rest = endpoint.split("://", 1)[1]
+    host = rest.split("/", 1)[0]
+    if not host or any(ch.isspace() for ch in host):
+        return False
+    name = host.split(":", 1)[0].lower()
+    return "." in name or name in ("localhost",) or name.replace(".", "").isdigit()
+
+
+def _online_config_summary(cfg):
+    """Persian summary of online AI settings; API keys are never shown."""
+    cfg = cfg or {}
+    providers = cfg.get("providers") or []
+    lines = [
+        "وضعیت AI آنلاین: %s" % ("فعال" if cfg.get("use_online") else "غیرفعال"),
+        "تعداد سرویس‌ها: %d" % len(providers),
+    ]
+    for index, p in enumerate(providers, start=1):
+        lines.append(
+            "%d. %s | آدرس: %s | مدل: %s | %s | %s"
+            % (
+                index,
+                p.get("name") or "-",
+                p.get("base_url") or "-",
+                p.get("model") or "-",
+                "کلید API دارد" if _has_api_key(p) else "بدون کلید",
+                "فعال" if p.get("enabled", True) else "غیرفعال",
+            )
+        )
+    return "\n".join(lines)
+
+
+def _find_provider_index(providers, name):
+    key = strip_bidi_marks(str(name or "")).strip().lower()
+    if not key:
+        return None
+    for index, p in enumerate(providers):
+        if str(p.get("name") or "").strip().lower() == key:
+            return index
+    for index, p in enumerate(providers):
+        if str(p.get("model") or "").strip().lower() == key:
+            return index
+    return None
+
+
+def execute_online_config_tool(call):
+    """Run one manage_online_config action and save online_config.json.
+
+    Returns (ok, message). API keys are accepted but never echoed back.
+    """
+    call = call if isinstance(call, dict) else {}
+    action = str(call.get("action") or "").strip().lower()
+    if action not in CONFIG_ACTIONS:
+        return False, (
+            "[خطا: کار manage_online_config نامعتبر است: %s. کارهای مجاز: %s]"
+            % (action or "-", "، ".join(CONFIG_ACTIONS))
+        )
+    cfg = load_online_config()
+    providers = [dict(p) for p in cfg.get("providers") or []]
+    if action == "list":
+        return True, _online_config_summary(cfg)
+    if action == "activate":
+        if not enabled_online_providers({"use_online": True, "providers": providers}):
+            return False, (
+                "[خطا: هیچ سرویس فعالی با آدرس و نام مدل معتبر نیست؛ اول یک سرویس اضافه کن.]"
+            )
+        cfg["use_online"] = True
+        if not save_online_config(cfg, quiet=True):
+            return False, "[خطا: ذخیرهٔ تنظیمات API ناموفق بود.]"
+        return True, "AI آنلاین فعال شد.\n" + _online_config_summary(cfg)
+    if action == "deactivate":
+        cfg["use_online"] = False
+        if not save_online_config(cfg, quiet=True):
+            return False, "[خطا: ذخیرهٔ تنظیمات API ناموفق بود.]"
+        return True, "AI آنلاین غیرفعال شد."
+
+    name = strip_bidi_marks(str(call.get("name") or "")).strip()
+    base_url = str(call.get("base_url") or "").strip()
+    model = str(call.get("model") or "").strip()
+    api_key = str(call.get("api_key") or "").strip()
+    new_name = strip_bidi_marks(str(call.get("new_name") or "")).strip()
+
+    if action == "add":
+        if not base_url or not model:
+            return False, "[خطا: برای افزودن سرویس، base_url و model لازم است.]"
+        if not _valid_online_base_url(base_url):
+            return False, "[خطا: آدرس API معتبر نیست: %s]" % base_url
+        if name and _find_provider_index(providers, name) is not None:
+            return False, (
+                "[خطا: سرویسی با این نام وجود دارد: %s. برای تغییر آن از action=update استفاده کن.]"
+                % name
+            )
+        provider = {
+            "name": name or model,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+            "enabled": _mt5_bool(call.get("enabled"), True),
+        }
+        providers.append(provider)
+        cfg["providers"] = providers
+        if not save_online_config(cfg, quiet=True):
+            return False, "[خطا: ذخیرهٔ تنظیمات API ناموفق بود.]"
+        return True, (
+            "سرویس API اضافه شد: %s | آدرس: %s | مدل: %s\n"
+            % (provider["name"], provider["base_url"], provider["model"])
+            + _online_config_summary(cfg)
+        )
+
+    if not name:
+        return False, "[خطا: نام سرویس (name) داده نشده است.]"
+    idx = _find_provider_index(providers, name)
+    if idx is None:
+        return False, (
+            "[خطا: سرویسی با نام «%s» پیدا نشد. سرویس‌های موجود: %s]"
+            % (name, "، ".join(p.get("name") or "-" for p in providers) or "هیچ‌کدام")
+        )
+    provider = providers[idx]
+
+    if action == "delete":
+        providers.pop(idx)
+        cfg["providers"] = providers
+        if not save_online_config(cfg, quiet=True):
+            return False, "[خطا: ذخیرهٔ تنظیمات API ناموفق بود.]"
+        return True, "سرویس API حذف شد: %s\n%s" % (name, _online_config_summary(cfg))
+
+    if action == "set_enabled":
+        if "enabled" not in call or call.get("enabled") is None:
+            return False, "[خطا: مقدار enabled (true یا false) داده نشده است.]"
+        provider["enabled"] = _mt5_bool(call.get("enabled"), True)
+    elif action == "update":
+        if base_url:
+            if not _valid_online_base_url(base_url):
+                return False, "[خطا: آدرس API معتبر نیست: %s]" % base_url
+            provider["base_url"] = base_url
+        if model:
+            provider["model"] = model
+        if api_key:
+            provider["api_key"] = api_key
+        if new_name:
+            provider["name"] = new_name
+        if "enabled" in call and call.get("enabled") is not None:
+            provider["enabled"] = _mt5_bool(call.get("enabled"), True)
+        if not provider.get("base_url") or not provider.get("model"):
+            return False, "[خطا: سرویس باید آدرس و نام مدل داشته باشد.]"
+    cfg["providers"] = providers
+    if not save_online_config(cfg, quiet=True):
+        return False, "[خطا: ذخیرهٔ تنظیمات API ناموفق بود.]"
+    done = CONFIG_ACTION_LABELS.get(action, action)
+    return True, (
+        "%s انجام شد: %s\n" % (done, provider.get("name") or name)
+        + _online_config_summary(cfg)
+    )
 
 
 def online_endpoint(base_url):
@@ -1083,10 +1351,47 @@ def enabled_online_providers(online):
         keyed = [p for p in out if _has_api_key(p)]
         free = [p for p in out if not _has_api_key(p)]
         keyed_ids = {_provider_identity(p) for p in keyed}
-        return keyed + [p for p in free if _provider_identity(p) not in keyed_ids]
+        ordered = keyed + [p for p in free if _provider_identity(p) not in keyed_ids]
+        return _last_used_first(ordered)
     if online.get("base_url") and (online.get("model") or "").strip():
         return [online]
     return []
+
+
+def _last_used_first(providers):
+    """Put the provider that answered last time first; keep the rest in order."""
+    last = LAST_ONLINE_USED
+    name = strip_bidi_marks(str(last.get("name") or "")).strip().lower()
+    model = str(last.get("model") or "").strip().lower()
+    if not providers or not (name or model):
+        return providers
+
+    def p_name(p):
+        return strip_bidi_marks(
+            str(p.get("name") or p.get("model") or "API")
+        ).strip().lower()
+
+    chosen = None
+    if name:
+        for p in providers:
+            if p_name(p) == name and (
+                not model or str(p.get("model") or "").strip().lower() == model
+            ):
+                chosen = p
+                break
+        if chosen is None:
+            for p in providers:
+                if p_name(p) == name:
+                    chosen = p
+                    break
+    if chosen is None and model:
+        for p in providers:
+            if str(p.get("model") or "").strip().lower() == model:
+                chosen = p
+                break
+    if chosen is None:
+        return providers
+    return [chosen] + [p for p in providers if p is not chosen]
 
 
 def _is_online_error(text):
@@ -1151,6 +1456,7 @@ _ONLINE_TOOL_DEFS = {
         "Use it when you need missing information, a decision, or confirmation before continuing the task. "
         "If the answer has a small set of clear choices, pass them in options (2 to 8 short strings). "
         "Do not add a free-text option: the app always adds a «توضیح کاربر» button where the user can type a custom answer. "
+        "When the question asks for a folder or path, add an option such as «انتخاب پوشه»: the app opens a folder chooser for that option and returns the chosen folder as the answer. "
         "Write the question in the user's language (Persian).",
         {
             "question": "The question to show to the user.",
@@ -1161,6 +1467,23 @@ _ONLINE_TOOL_DEFS = {
             },
         },
         ["question"],
+    ),
+    "manage_online_config": (
+        "Read or change the app's online AI settings (online_config.json): list, add, update, "
+        "delete, enable or disable an API provider, or turn online AI on or off. "
+        "When the user says to add this API or provider to the config, call action=add right away "
+        "with base_url, model, name and api_key from the user's message; do not try to edit the "
+        "config file with file tools. API keys are never shown back in the result.",
+        {
+            "action": "One of: list, add, update, delete, set_enabled, activate, deactivate.",
+            "name": "Provider name. Required for update, delete and set_enabled; optional for add (default: model).",
+            "new_name": "Optional new name when action=update renames the provider.",
+            "base_url": "API base address, for example https://api.openai.com/v1 (add/update).",
+            "model": "Model name, for example gpt-4o-mini (add/update).",
+            "api_key": "API key when the provider needs one (add/update).",
+            "enabled": "true or false for set_enabled, or for add/update.",
+        },
+        ["action"],
     ),
     "read_file": (
         "Read a text file inside the project folder.",
@@ -1273,8 +1596,11 @@ _ONLINE_TOOL_DEFS = {
         [],
     ),
     "open_mt5": (
-        "Open the MetaTrader 5 terminal program.",
-        {},
+        "Open the MetaTrader 5 terminal program. If MT5 is not found, the app asks "
+        "the user for its folder; you can also pass path: the install folder that "
+        "contains terminal64.exe (or terminal64.exe itself). The folder is saved "
+        "as the MT5 setting and the terminal is opened.",
+        {"path": "Optional MetaTrader 5 install folder or terminal64.exe path."},
         [],
     ),
     "open_metaeditor": (
@@ -1336,6 +1662,11 @@ _ONLINE_TOOL_DEFS = {
         {
             "expert": "Expert Advisor path relative to MQL5\\Experts, for example MyEA or "
             "Experts\\MyEA.mq5 (the .ex5 must exist).",
+            "set": "Optional .set preset file inside MQL5\\Profiles\\Tester, for example "
+            "alguard1.set. Switches the Expert Advisor inputs for this backtest. Use "
+            "list_mt5_files with path Profiles\\Tester and ext set to see the files.",
+            "inputs": "Optional object of Expert Advisor input overrides for this backtest, "
+            "for example {\"buyActive\": false, \"tradeMagic\": 123}.",
             "symbol": "Trading symbol, for example EURUSD or XAUUSD. Default: EURUSD.",
             "period": "Timeframe such as M1, M5, M15, H1, H4, D1. Default: H1.",
             "from": "Start date YYYY.MM.DD. Default: one year ago.",
@@ -1373,11 +1704,13 @@ _ONLINE_TOOL_DEFS = {
 }
 
 
-def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=False):
+def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=False, include_mt5=False, include_config=False):
     """Return OpenAI-style tool definitions for the enabled abilities."""
     names = []
     if include_ask_user:
         names.append("ask_user")
+    if include_mt5 and not use_file:
+        names.extend(MT5_TOOLS)
     if use_file:
         names.extend(
             (
@@ -1390,6 +1723,8 @@ def build_online_tool_specs(use_file=False, use_web=False, include_ask_user=Fals
                 "compile_mql5", "run_mt5_backtest",
             )
         )
+    if include_config:
+        names.extend(CONFIG_TOOLS)
     if use_web:
         names.extend(("search_web", "fetch_url", "get_weather"))
     specs = []
@@ -1992,6 +2327,25 @@ def _change_preview(old_text, new_text, max_lines=APPROVAL_MAX_LINES):
 
 def approval_detail(tool, path, call):
     """Text shown in the approval window about what will change."""
+    if tool == CONFIG_TOOL_NAME:
+        action = str((call or {}).get("action") or "").strip().lower()
+        detail = "کار: %s\nفایل: %s" % (
+            CONFIG_ACTION_LABELS.get(action, action or "-"), CONFIG_PATH
+        )
+        name = str((call or {}).get("name") or "").strip()
+        if name:
+            detail += "\nنام سرویس: " + _preview_text(name, 200)
+        if action == "update" and (call or {}).get("new_name"):
+            detail += "\nنام جدید: " + _preview_text(str(call.get("new_name")), 200)
+        for key, label in (("base_url", "آدرس API"), ("model", "نام مدل")):
+            value = str((call or {}).get(key) or "").strip()
+            if value:
+                detail += "\n%s: %s" % (label, _preview_text(value, 300))
+        if str((call or {}).get("api_key") or "").strip():
+            detail += "\nکلید API: داده می‌شود (نمایش داده نمی‌شود)"
+        if "enabled" in (call or {}) and (call or {}).get("enabled") is not None:
+            detail += "\nفعال باشد: %s" % ("بله" if _mt5_bool(call.get("enabled"), True) else "خیر")
+        return detail
     if tool in WINGET_TOOLS:
         action = WINGET_TOOLS[tool]
         package = str(call.get("package") or "").strip()
@@ -2125,6 +2479,8 @@ def approval_detail(tool, path, call):
 def requires_explicit_approval(tool, path):
     """True for changes to the app's own code/skills, which always need a yes/no."""
     if tool in SKILL_WRITE_TOOLS:
+        return True
+    if tool == CONFIG_TOOL_NAME:
         return True
     if tool in WRITE_TOOLS and path:
         try:
@@ -3785,6 +4141,61 @@ def detect_mt5(config=None, env=None, appdata_dir=None, origins_dir=None, search
     }
 
 
+def detect_mt5_versions(config=None, env=None, appdata_dir=None, origins_dir=None, search_dirs=None):
+    """Return every MetaTrader 5 install folder found on this computer.
+
+    The order is: saved config folder, environment folder, then auto detection
+    (AppData, origin.txt, program folders). Duplicates are removed.
+    """
+    cfg = load_mt5_config() if config is None else dict(config or {})
+    env = os.environ if env is None else env
+    if appdata_dir is None:
+        appdata_dir = env.get("APPDATA") or ""
+    if origins_dir is None:
+        origins_dir = (
+            os.path.join(appdata_dir, "MetaQuotes", "Terminal") if appdata_dir else ""
+        )
+    origin_entries = _mt5_origin_entries(origins_dir)
+    auto = _mt5_auto_candidates(env, appdata_dir, origin_entries, search_dirs)
+    found = []
+    seen = set()
+
+    def add(path):
+        norm = _mt5_norm_dir(path)
+        if not norm or not _mt5_is_terminal_dir(norm):
+            return
+        key = _mt5_path_key(norm)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(norm)
+
+    cfg_terminal = _mt5_norm_dir(cfg.get("terminal_dir"))
+    if cfg_terminal:
+        add(cfg_terminal)
+    env_value = (
+        env.get("MT5_TERMINAL_DIR")
+        or env.get("MT5_PATH")
+        or env.get("MT5_DIR")
+        or ""
+    )
+    if env_value:
+        value = _mt5_norm_dir(env_value)
+        if os.path.isfile(value) or os.path.basename(value).lower() in (
+            MT5_EXE_NAMES + MT5_EDITOR_NAMES
+        ):
+            value = os.path.dirname(value)
+        add(value)
+    for candidate, _source in auto:
+        add(candidate)
+    # Prefer real MT5 installs (terminal64.exe) over old terminal.exe folders,
+    # which can also be MetaTrader 4 installs.
+    strong = [v for v in found if _mt5_find_file(v, ("terminal64.exe",))]
+    if strong:
+        return strong
+    return found
+
+
 def mt5_status_text(info=None):
     """Human-readable Persian status of the detected MT5 installation."""
     info = info if info is not None else detect_mt5()
@@ -4470,44 +4881,289 @@ def _mt5_safe_name(text):
     return name[:40] or "ea"
 
 
-def _mt5_find_report(data_dir, report_name, optimization):
+def _mt5_find_report(data_dir, report_name, optimization, mql5_dir=None):
     exts = (
         (".xml", ".htm", ".html", "")
         if optimization
         else (".htm", ".html", ".xml", "")
     )
-    for ext in exts:
-        candidate = os.path.join(data_dir, report_name + ext)
-        if os.path.isfile(candidate):
-            return candidate
+    folders = [data_dir]
+    if mql5_dir:
+        folders.append(os.path.join(mql5_dir, "Profiles", "Tester"))
+    elif data_dir:
+        folders.append(os.path.join(data_dir, "MQL5", "Profiles", "Tester"))
+    for folder in folders:
+        for ext in exts:
+            candidate = os.path.join(folder, report_name + ext)
+            if os.path.isfile(candidate):
+                return candidate
     return ""
+
+
+MT5_REPORT_CORE_LABELS = (
+    "Total Net Profit",
+    "Profit Factor",
+    "Total Trades",
+    "Balance Drawdown Maximal",
+    "Sharpe Ratio",
+    "Expected Payoff",
+    "Recovery Factor",
+    "Gross Profit",
+    "Gross Loss",
+    "Equity Drawdown Maximal",
+    "Profit Trades (% of total)",
+    "Loss Trades (% of total)",
+    "Largest profit trade",
+    "Largest loss trade",
+    "History Quality",
+)
+
+
+def _mt5_parse_report(path):
+    """Read headline metrics from an MT5 HTML report into a dict."""
+    try:
+        text, _ = _mt5_read_text_auto(path, max_bytes=MT5_MAX_REPORT_BYTES)
+    except (OSError, ValueError):
+        return {}
+    plain = re.sub(r"<[^>]+>", " ", text)
+    plain = html_lib.unescape(plain)
+    plain = re.sub(r"\s+", " ", plain)
+    out = {}
+    for label in MT5_REPORT_CORE_LABELS:
+        match = re.search(
+            re.escape(label)
+            + r"\s*[:：]?\s*(-?[\d][\d\s.,]*(?:%|\s*\([^)]*\))?)",
+            plain,
+            re.I,
+        )
+        if match:
+            out[label] = match.group(1).strip()[:60]
+    return out
 
 
 def _mt5_report_summary(path):
     """Pull a few headline numbers from an MT5 HTML report, if available."""
+    data = _mt5_parse_report(path)
+    return ["%s: %s" % (label, data[label]) for label in MT5_REPORT_CORE_LABELS if label in data]
+
+
+def _mt5_metric_number(text):
+    """Parse the first number from a report value like '1 234.50 (7.03%)'."""
+    value = str(text or "").replace("\u00a0", " ").strip()
+    match = re.search(r"-?\d[\d\s.,]*", value)
+    if not match:
+        return None
+    number = match.group(0).replace(" ", "").replace(",", "")
     try:
-        text, _ = _mt5_read_text_auto(path, max_bytes=MT5_MAX_REPORT_BYTES)
-    except (OSError, ValueError):
+        return float(number)
+    except ValueError:
+        return None
+
+
+def _mt5_metric_percent(text):
+    """Parse a percent from '732.55 (7.03%)' or '7.03% (732.55)'."""
+    value = str(text or "")
+    match = re.search(r"\(\s*(-?\d[\d\s.,]*)\s*%\s*\)", value)
+    if not match:
+        match = re.search(r"(-?\d[\d\s.,]*)\s*%", value)
+    if not match:
+        return None
+    try:
+        return float(match.group(1).replace(" ", "").replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _mt5_report_conclusion(path):
+    """Short Persian conclusion from the main backtest metrics."""
+    data = _mt5_parse_report(path)
+    if not data:
         return []
-    plain = re.sub(r"<[^>]+>", " ", text)
-    plain = html_lib.unescape(plain)
-    plain = re.sub(r"\s+", " ", plain)
-    labels = (
-        "Total Net Profit",
-        "Profit Factor",
-        "Total Trades",
-        "Balance Drawdown Maximal",
-        "Sharpe Ratio",
-    )
-    out = []
-    for label in labels:
-        match = re.search(
-            re.escape(label) + r"\s*[:：]?\s*(-?[\d][\d\s.,]*)", plain, re.I
+    lines = []
+    profit = _mt5_metric_number(data.get("Total Net Profit"))
+    factor = _mt5_metric_number(data.get("Profit Factor"))
+    trades = _mt5_metric_number(data.get("Total Trades"))
+    drawdown_pct = _mt5_metric_percent(data.get("Balance Drawdown Maximal"))
+    if drawdown_pct is None:
+        drawdown_pct = _mt5_metric_percent(data.get("Equity Drawdown Maximal"))
+    profit_text = data.get("Total Net Profit", "-")
+    if profit is not None:
+        if profit > 0:
+            lines.append("سود خالص مثبت است: %s" % profit_text)
+        elif profit < 0:
+            lines.append("سود خالص منفی است: %s" % profit_text)
+        else:
+            lines.append("سود خالص صفر است: %s" % profit_text)
+    if trades is not None:
+        trade_count = int(trades)
+        if trade_count == 0:
+            lines.append(
+                "هیچ معامله‌ای انجام نشد؛ تنظیمات اکسپرت، فایل ست یا بازهٔ تست را بررسی کن."
+            )
+        else:
+            parts = ["%d معامله" % trade_count]
+            if factor is not None:
+                parts.append("Profit Factor %.2f" % factor)
+            if drawdown_pct is not None:
+                parts.append("حداکثر افت سرمایه %.2f%%" % drawdown_pct)
+            lines.append("نتیجه: " + "، ".join(parts))
+            if trade_count < 10:
+                lines.append("تعداد معاملات کم است؛ این نتیجه برای تصمیم‌گیری کافی نیست.")
+            if profit is not None and profit > 0:
+                if factor is not None and factor < 1:
+                    lines.append("هشدار: با وجود سود خالص، Profit Factor کمتر از ۱ است.")
+                if drawdown_pct is not None and drawdown_pct >= 30:
+                    lines.append("هشدار: افت سرمایهٔ معاملات زیاد است.")
+                lines.append(
+                    "این نتیجه فقط برای همین بازه، نماد، تایم‌فریم و تنظیمات است."
+                )
+    return lines
+
+
+def _mt5_resolve_set(value, mql5_dir):
+    """Resolve a .set preset file inside MQL5\\Profiles\\Tester.
+
+    Returns (relative_name_for_ini, full_path, error).
+    """
+    text = strip_bidi_marks(str(value or "")).strip().strip('"').strip("'")
+    if not text:
+        return "", "", None
+    if "\x00" in text or any(ord(ch) < 32 for ch in text):
+        return "", "", "[خطا: نام فایل ست کاراکتر غیرمجاز دارد.]"
+    tester_dir = os.path.join(mql5_dir, "Profiles", "Tester")
+    expanded = os.path.expandvars(os.path.expanduser(text))
+    drive, _ = os.path.splitdrive(expanded)
+    if os.path.isabs(expanded) or drive:
+        candidate = os.path.normpath(os.path.abspath(expanded))
+    else:
+        parts = [p for p in re.split(r"[\\/]+", expanded) if p not in ("", ".")]
+        lower = [p.lower() for p in parts]
+        if len(parts) >= 2 and lower[0] == "mql5" and lower[1] == "profiles":
+            parts = parts[2:]
+        if parts and parts[0].lower() == "profiles":
+            parts = parts[1:]
+        if parts and parts[0].lower() == "tester":
+            parts = parts[1:]
+        if not parts:
+            return "", "", "[خطا: نام فایل ست داده نشده است.]"
+        candidate = os.path.normpath(os.path.join(tester_dir, *parts))
+        if not os.path.splitext(candidate)[1]:
+            candidate += ".set"
+    if not _is_inside(candidate, tester_dir):
+        return "", "", (
+            "[خطا: فایل ست باید داخل پوشهٔ MQL5\\Profiles\\Tester باشد: %s]"
+            % candidate
         )
-        if match:
-            value = match.group(1).strip()[:40]
-            out.append("%s: %s" % (label, value))
-    return out
+    if os.path.splitext(candidate)[1].lower() != ".set":
+        return "", "", "[خطا: فایل ست باید پسوند .set داشته باشد: %s]" % candidate
+    if not os.path.isfile(candidate):
+        return "", "", (
+            "[خطا: فایل ست پیدا نشد: %s]\nفایل‌های ست موجود را با list_mt5_files "
+            "(path=Profiles\\Tester و ext=set) ببین." % candidate
+        )
+    rel = os.path.relpath(candidate, tester_dir).replace(os.sep, "\\")
+    return rel, candidate, None
+
+
+def _mt5_inputs_lines(value):
+    """Parse optional input overrides into [TesterInputs] INI lines."""
+    if value in (None, ""):
+        return [], None
+    if isinstance(value, str):
+        text = strip_bidi_marks(value).strip()
+        if not text:
+            return [], None
+        try:
+            value = json.loads(text)
+        except Exception:
+            return None, (
+                "[خطا: ورودی‌ها (inputs) باید آبجکت JSON باشند، مثل "
+                '{"buyActive": false}.]'
+            )
+    if not isinstance(value, dict):
+        return None, (
+            "[خطا: ورودی‌ها (inputs) باید آبجکت JSON باشند، مثل "
+            '{"buyActive": false}.]'
+        )
+    lines = []
+    for raw_name, raw_val in value.items():
+        name = str(raw_name or "").strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_.]*$", name):
+            return None, "[خطا: نام ورودی (input) معتبر نیست: %s]" % name
+        if isinstance(raw_val, bool):
+            val = "true" if raw_val else "false"
+        elif isinstance(raw_val, (int, float)):
+            if isinstance(raw_val, float) and (
+                raw_val != raw_val or raw_val in (float("inf"), float("-inf"))
+            ):
+                return None, "[خطا: مقدار ورودی %s معتبر نیست.]" % name
+            if isinstance(raw_val, float) and raw_val == int(raw_val):
+                val = str(int(raw_val))
+            else:
+                val = str(raw_val)
+        elif raw_val is None:
+            val = ""
+        else:
+            val = strip_bidi_marks(str(raw_val)).strip()
+            if (
+                len(val) > 200
+                or "\n" in val
+                or "\r" in val
+                or "\x00" in val
+                or any(ord(ch) < 32 for ch in val)
+            ):
+                return None, "[خطا: مقدار ورودی %s معتبر نیست.]" % name
+        lines.append("%s=%s" % (name, val))
+    return lines, None
+
+
+def _mt5_running_terminal_paths():
+    """Return executable paths of running MT5 terminal processes (Windows)."""
+    if os.name != "nt":
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "Get-Process terminal64,terminal -ErrorAction SilentlyContinue "
+                "| ForEach-Object { $_.Path }",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or b"").decode("utf-8", errors="ignore")
+    except Exception:
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _mt5_log_tail_for_day(data_dir, sub_dir, limit=1200):
+    """Return short interesting tail from today's MT5 log in data_dir/sub_dir."""
+    if not data_dir:
+        return ""
+    day = datetime.date.today().strftime("%Y%m%d")
+    path = os.path.join(data_dir, sub_dir, day + ".log")
+    if not os.path.isfile(path):
+        return ""
+    try:
+        text, _ = _mt5_read_text_auto(path, max_bytes=300000)
+    except (OSError, ValueError):
+        return ""
+    lines = []
+    for line in text.splitlines():
+        low = line.lower()
+        if any(
+            key in low
+            for key in ("tester", "error", "expert", "fail", "start", "shutdown")
+        ):
+            lines.append(line.strip())
+    tail = "\n".join(lines[-10:])
+    return tail[-limit:]
 
 
 def _mt5_run_backtest(call, info, cancel=None):
@@ -4524,6 +5180,16 @@ def _mt5_run_backtest(call, info, cancel=None):
     if not data_dir or not os.path.isdir(data_dir):
         return False, "[خطا: پوشهٔ دادهٔ متاتریدر ۵ پیدا نشد: %s]" % (data_dir or "-")
     expert, err = _mt5_resolve_expert(call.get("expert"), mql5_dir)
+    if err:
+        return False, err
+    set_rel, _set_path, err = _mt5_resolve_set(
+        call.get("set", call.get("set_file", call.get("preset"))), mql5_dir
+    )
+    if err:
+        return False, err
+    input_lines, err = _mt5_inputs_lines(
+        call.get("inputs", call.get("parameters"))
+    )
     if err:
         return False, err
     try:
@@ -4576,6 +5242,10 @@ def _mt5_run_backtest(call, info, cancel=None):
     ini_lines = [
         "[Tester]",
         "Expert=" + expert,
+    ]
+    if set_rel:
+        ini_lines.append("ExpertParameters=" + set_rel)
+    ini_lines += [
         "Symbol=" + symbol,
         "Period=" + period,
         "Model=%d" % model,
@@ -4593,10 +5263,22 @@ def _mt5_run_backtest(call, info, cancel=None):
         "ShutdownTerminal=1",
         "Visual=0",
     ]
+    if input_lines:
+        ini_lines.append("")
+        ini_lines.append("[TesterInputs]")
+        ini_lines.extend(input_lines)
     try:
         _mt5_atomic_write(ini_path, ("\r\n".join(ini_lines) + "\r\n").encode("utf-8"))
     except Exception as exc:
         return False, "[خطا: نوشتن فایل تنظیمات بک‌تست ناموفق بود: %s]" % exc
+    terminal_dir_key = _mt5_path_key(info.get("terminal_dir") or os.path.dirname(terminal_exe))
+    for running_exe in _mt5_running_terminal_paths():
+        if _mt5_path_key(os.path.dirname(running_exe)) == terminal_dir_key:
+            return False, (
+                "[خطا: MetaTrader 5 همین پوشه الان باز است (%s). برای اجرای بک‌تست "
+                "اول پنجرهٔ متاتریدر را ببند و دوباره امتحان کن؛ ترمینالِ باز، "
+                "تنظیمات بک‌تست را اجرا نمی‌کند.]" % running_exe
+            )
     cmd = [terminal_exe, "/config:" + ini_path]
     if info.get("portable"):
         cmd.append("/portable")
@@ -4615,11 +5297,11 @@ def _mt5_run_backtest(call, info, cancel=None):
             "مقدار timeout را بیشتر بده.]\nتنظیمات: %s\nلاگ: %s"
             % (timeout, ini_path, out_path)
         )
-    report_path = _mt5_find_report(data_dir, report_name, optimization)
+    report_path = _mt5_find_report(data_dir, report_name, optimization, mql5_dir)
     if not report_path and rc == 0:
         for _ in range(10):
             time.sleep(0.2)
-            report_path = _mt5_find_report(data_dir, report_name, optimization)
+            report_path = _mt5_find_report(data_dir, report_name, optimization, mql5_dir)
             if report_path:
                 break
     if report_path:
@@ -4632,11 +5314,19 @@ def _mt5_run_backtest(call, info, cancel=None):
             "فایل تنظیمات: %s" % ini_path,
             "لاگ اجرا: %s" % out_path,
         ]
+        if set_rel:
+            lines.append("ست استفاده‌شده: %s" % set_rel)
+        if input_lines:
+            names = [item.split("=", 1)[0] for item in input_lines]
+            lines.append("ورودی‌های بازنویسی‌شده: %s" % ", ".join(names))
         if rc not in (0, None):
             lines.append("کد خروج: %s" % rc)
         summary = _mt5_report_summary(report_path)
         if summary:
             lines.append("خلاصهٔ گزارش:\n" + "\n".join(summary))
+        conclusion = _mt5_report_conclusion(report_path)
+        if conclusion:
+            lines.append("نتیجه‌گیری:\n" + "\n".join(conclusion))
         return True, "\n".join(lines)
     out_text = ""
     if os.path.isfile(out_path):
@@ -4651,6 +5341,12 @@ def _mt5_run_backtest(call, info, cancel=None):
     tail = _mt5_tail(out_text, 1000)
     if tail:
         msg += "\nانتهای خروجی:\n" + tail
+    tester_tail = _mt5_log_tail_for_day(data_dir, os.path.join("Tester", "logs"))
+    if tester_tail:
+        msg += "\nآخرین خطوط لاگ تستر:\n" + tester_tail
+    terminal_tail = _mt5_log_tail_for_day(data_dir, "logs")
+    if terminal_tail:
+        msg += "\nآخرین خطوط لاگ ترمینال:\n" + terminal_tail
     return False, msg
 
 
@@ -4671,6 +5367,67 @@ def _mt5_launch_detached(argv, cwd=None):
     subprocess.Popen(list(argv), **kwargs)
 
 
+MT5_FOLDER_OPTION = "انتخاب پوشه"
+MT5_FOLDER_QUESTION = (
+    "MetaTrader 5 روی این سیستم پیدا نشد. پوشهٔ نصب MetaTrader 5 "
+    "(پوشه‌ای که terminal64.exe در آن است) را انتخاب کن یا مسیر آن را در کادر پایین بنویس."
+)
+
+
+MT5_MISSING_MARKERS = (
+    "MetaTrader 5 پیدا نشد",
+    "MetaEditor64.exe پیدا نشد",
+    "پوشهٔ MQL5 پیدا نشد",
+    "پوشهٔ داده پیدا نشد",
+    "terminal64.exe پیدا نشد",
+)
+
+
+def is_mt5_missing_result(text):
+    """True when an MT5 tool failed because the MT5 folders are unknown."""
+    value = str(text or "")
+    return any(marker in value for marker in MT5_MISSING_MARKERS)
+
+
+def mt5_config_from_folder(path):
+    """Build MT5 folder settings from a user-selected folder or file.
+
+    Returns (config, error). The path must point to the MetaTrader 5 install
+    folder (the folder with terminal64.exe), to terminal64.exe itself, or to a
+    data folder with MQL5 whose install folder is known from origin.txt.
+    """
+    raw = str(path or "").strip().strip('"').strip("'")
+    if not raw:
+        return None, "[خطا: مسیری داده نشد.]"
+    norm = _mt5_norm_dir(raw)
+    if not norm or not os.path.exists(norm):
+        return None, "[خطا: مسیر پیدا نشد: %s]" % raw
+    folder = os.path.dirname(norm) if os.path.isfile(norm) else norm
+    if _mt5_is_terminal_dir(folder):
+        return {"terminal_dir": folder, "data_dir": "", "mql5_dir": ""}, None
+    # The user may have picked the data folder (it contains MQL5) instead.
+    data_dir = ""
+    if os.path.basename(folder.rstrip("\\/")).lower() == "mql5":
+        data_dir = os.path.dirname(folder)
+    elif os.path.isdir(os.path.join(folder, "MQL5")):
+        data_dir = folder
+    if data_dir:
+        appdata = os.environ.get("APPDATA") or ""
+        origins = os.path.join(appdata, "MetaQuotes", "Terminal") if appdata else ""
+        for instance, target in _mt5_origin_entries(origins):
+            if _mt5_path_key(instance) == _mt5_path_key(data_dir):
+                if _mt5_is_terminal_dir(target):
+                    return {
+                        "terminal_dir": target,
+                        "data_dir": data_dir,
+                        "mql5_dir": os.path.join(data_dir, "MQL5"),
+                    }, None
+    return None, (
+        "[خطا: terminal64.exe در این پوشه پیدا نشد. پوشهٔ نصب MetaTrader 5 "
+        "(پوشه‌ای که terminal64.exe در آن است) را انتخاب کن: %s]" % folder
+    )
+
+
 def execute_mt5_tool(call, cancel=None, config=None):
     """Run one MetaTrader 5 tool. Returns (ok, message)."""
     call = call or {}
@@ -4684,6 +5441,13 @@ def execute_mt5_tool(call, cancel=None, config=None):
         if cancel is not None and cancel.is_set():
             return False, "[خطا: عملیات متاتریدر ۵ لغو شد.]"
         if tool == "open_mt5":
+            raw_path = str(call.get("path") or "").strip()
+            if raw_path:
+                cfg, err = mt5_config_from_folder(raw_path)
+                if err:
+                    return False, err
+                save_mt5_config(cfg)
+                info = detect_mt5()
             terminal = info.get("terminal") or ""
             if not terminal:
                 return False, (
@@ -5478,6 +6242,26 @@ def _is_free_text_option(text):
     return _option_key(_clean_option_text(text)) in _FREE_TEXT_KEYS
 
 
+_FOLDER_OPTION_TARGETS = ("پوشه", "فولدر", "folder", "directory", "مسیر", "path")
+_FOLDER_OPTION_ACTIONS = (
+    "انتخاب", "باز", "مرور", "بده", "choose", "select", "pick", "browse", "open",
+)
+
+
+def is_folder_picker_option(text):
+    """True for an ask_user option that should open a folder chooser.
+
+    For example «انتخاب پوشه» or «انتخاب پوشهٔ MetaTrader 5». Clicking such an
+    option opens the folder dialog and the chosen folder is the answer.
+    """
+    key = _option_key(_clean_option_text(text))
+    if not key:
+        return False
+    has_target = any(word in key for word in _FOLDER_OPTION_TARGETS)
+    has_action = any(word in key for word in _FOLDER_OPTION_ACTIONS)
+    return has_target and has_action
+
+
 def _parse_option_lines(text):
     """Return (stem, [options]) for options written as separate lines."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -5832,6 +6616,7 @@ class EditorApp:
         self._queue_abort = False
         self._queue_continue_next = False
         self._resume_after_stop = False
+        self._paused = False
         self._pending_image = None
         self._pending_image_photo = None
         self._self_upgrade = None
@@ -6465,7 +7250,7 @@ class EditorApp:
             pady=5,
             cursor="hand2",
             state="disabled",
-            command=self.stop,
+            command=self._on_stop_or_resume,
         )
         self.btn_stop.pack(side="left", padx=(0, 4))
 
@@ -6545,12 +7330,24 @@ class EditorApp:
         )
         self.input_text.bind("<Button-3>", self._show_input_menu)
 
-        # command queue panel (shown above the input box while it has items)
-        self.queue_frame = tk.Frame(self.root, bg=UI_BG)
-        self.queue_frame.pack(side="bottom", fill="x")
+        # main split: steps/queue (left) + chat (right)
+        self.paned = tk.PanedWindow(
+            self.root,
+            orient=tk.HORIZONTAL,
+            sashrelief=tk.FLAT,
+            sashwidth=5,
+            bg="#e5e7eb",
+            bd=0,
+        )
+        self.paned.pack(fill="both", expand=True)
+
+        # command queue panel: left side pane, shown while it has items
+        self.queue_frame = tk.Frame(self.paned, bg="#f8fafc")
         self.queue_header = tk.Frame(self.queue_frame, bg="#f8fafc")
+        queue_title_row = tk.Frame(self.queue_header, bg="#f8fafc")
+        queue_title_row.pack(fill="x")
         self.queue_title_label = tk.Label(
-            self.queue_header,
+            queue_title_row,
             text="صف فرمان‌ها",
             bg="#f8fafc",
             fg="#111827",
@@ -6558,13 +7355,16 @@ class EditorApp:
         )
         self.queue_title_label.pack(side="right")
         self.queue_flow_label = tk.Label(
-            self.queue_header,
+            queue_title_row,
             text="",
             bg="#f8fafc",
             fg="#7c3aed",
             font=("Tahoma", 8, "bold"),
+            anchor="e",
+            justify="right",
+            wraplength=190,
         )
-        self.queue_flow_label.pack(side="right", padx=(0, 10))
+        self.queue_flow_label.pack(side="right", padx=(0, 8))
         queue_btn = {
             "font": ("Tahoma", 8),
             "bg": "#eef2ff",
@@ -6578,32 +7378,23 @@ class EditorApp:
             "pady": 2,
             "cursor": "hand2",
         }
+        queue_btn_row = tk.Frame(self.queue_header, bg="#f8fafc")
+        queue_btn_row.pack(fill="x", pady=(3, 0))
         self.queue_clear_btn = tk.Button(
-            self.queue_header,
+            queue_btn_row,
             text="پاک کردن صف",
             command=self.clear_queue,
             **queue_btn,
         )
         self.queue_clear_btn.pack(side="left", padx=(2, 0))
         self.queue_resume_btn = tk.Button(
-            self.queue_header,
+            queue_btn_row,
             text="ادامهٔ صف",
             command=self.resume_queue,
             **queue_btn,
         )
         self.queue_resume_btn.pack(side="left", padx=(2, 0))
         self.queue_rows = tk.Frame(self.queue_frame, bg="#f8fafc")
-
-        # main split: steps (left) + chat (right)
-        self.paned = tk.PanedWindow(
-            self.root,
-            orient=tk.HORIZONTAL,
-            sashrelief=tk.FLAT,
-            sashwidth=5,
-            bg="#e5e7eb",
-            bd=0,
-        )
-        self.paned.pack(fill="both", expand=True)
 
         # steps panel
         self.steps_panel = tk.Frame(self.paned, bg="#fafafa")
@@ -6807,7 +7598,14 @@ class EditorApp:
 
     def _toggle_steps(self):
         if self.steps_var.get():
-            self.paned.add(self.steps_panel, minsize=130, width=200, before=self.chat_panel)
+            before = self.chat_panel
+            queue = getattr(self, "queue_frame", None)
+            try:
+                if queue is not None and queue.winfo_manager():
+                    before = queue
+            except Exception:
+                before = self.chat_panel
+            self.paned.add(self.steps_panel, minsize=130, width=200, before=before)
             self.root.after(100, self._set_initial_sash)
         else:
             self.paned.forget(self.steps_panel)
@@ -6998,14 +7796,7 @@ class EditorApp:
                 thumb_label.configure(image="", text="عکس", padx=10, pady=14)
         try:
             if not bar.winfo_manager():
-                kwargs = dict(side="bottom", fill="x", padx=10, pady=(0, 4))
-                queue = getattr(self, "queue_frame", None)
-                try:
-                    if queue is not None and queue.winfo_manager():
-                        kwargs["before"] = queue
-                    bar.pack(**kwargs)
-                except Exception:
-                    bar.pack(side="bottom", fill="x", padx=10, pady=(0, 4))
+                bar.pack(side="bottom", fill="x", padx=10, pady=(0, 4))
         except Exception:
             pass
         self._update_image_button(True)
@@ -7042,6 +7833,27 @@ class EditorApp:
     def _online_config_complete(self):
         return bool(enabled_online_providers(self.online_config))
 
+    def _refresh_after_config_change(self):
+        """Reload online settings after manage_online_config and update the UI."""
+        def apply():
+            try:
+                self.online_config = load_online_config()
+            except Exception:
+                return
+            try:
+                if self.online_config.get("use_online") or self.internet_var.get():
+                    self._set_internet_permission(True)
+                else:
+                    self._sync_source_ui()
+                    self._refresh_access_status()
+                self._refresh_active_model()
+            except Exception:
+                pass
+        try:
+            self.root.after(0, apply)
+        except Exception:
+            apply()
+
     def _set_internet_permission(self, enabled):
         """Apply the single internet permission to both online AI and web tools."""
         enabled = bool(enabled)
@@ -7052,9 +7864,10 @@ class EditorApp:
             self.online_var.set(online_ok)
             if online_ok:
                 self.online_config["use_online"] = True
-                save_online_config(self.online_config)
                 LAST_ONLINE_USED["name"] = ""
                 LAST_ONLINE_USED["model"] = ""
+                self.online_config["last_used"] = {"name": "", "model": ""}
+                save_online_config(self.online_config)
             else:
                 self.online_config["use_online"] = False
         else:
@@ -7228,12 +8041,11 @@ class EditorApp:
         self._sync_source_ui()
 
     def _online_active_text(self):
+        # enabled_online_providers puts the last-used provider first, so the
+        # first item is the provider that will be tried next.
         providers = enabled_online_providers(self.online_config)
         if not providers:
             return "آنلاین: بدون سرویس فعال"
-        if LAST_ONLINE_USED.get("model"):
-            name = LAST_ONLINE_USED.get("name") or "API"
-            return "آنلاین: %s / %s" % (name, LAST_ONLINE_USED["model"])
         p = providers[0]
         name = (p.get("name") or p.get("model") or "API").strip()
         return "آنلاین: %s / %s" % (name, (p.get("model") or "").strip())
@@ -7252,6 +8064,25 @@ class EditorApp:
             text = "بدون مدل محلی"
             self.model_var.set("")
         self.active_model_label.configure(text=bidi_label("مدل اکتیو: " + text))
+
+    def _persist_last_used_provider(self):
+        """Save the provider that answered last so the next start uses it first."""
+        try:
+            cfg = getattr(self, "online_config", None)
+            if not isinstance(cfg, dict):
+                return
+            last = {
+                "name": str(LAST_ONLINE_USED.get("name") or "").strip(),
+                "model": str(LAST_ONLINE_USED.get("model") or "").strip(),
+            }
+            if not (last["name"] or last["model"]):
+                return
+            if cfg.get("last_used") == last:
+                return
+            if save_online_config(cfg, quiet=True):
+                cfg["last_used"] = last
+        except Exception:
+            pass
 
     def _sync_source_ui(self):
         if self.busy or not self.model_combo["values"]:
@@ -8253,14 +9084,15 @@ class EditorApp:
             cfg = {
                 "use_online": True,
                 "providers": [dict(item) for item in providers],
+                "last_used": {"name": "", "model": ""},
             }
+            LAST_ONLINE_USED["name"] = ""
+            LAST_ONLINE_USED["model"] = ""
             if save_online_config(cfg):
                 self.online_config = cfg
                 self.online_var.set(True)
                 self.internet_var.set(True)
                 self.web_access_var.set(True)
-                LAST_ONLINE_USED["name"] = ""
-                LAST_ONLINE_USED["model"] = ""
                 self._sync_source_ui()
                 self._refresh_access_status()
                 if not self.busy:
@@ -8492,6 +9324,17 @@ class EditorApp:
             self._queue_abort = False
         if not hasattr(self, "_queue_continue_next"):
             self._queue_continue_next = False
+        if not hasattr(self, "_paused"):
+            self._paused = False
+
+    def _has_paused_work(self):
+        """True when a paused task or pending queue items can be continued."""
+        self._queue_ensure()
+        if getattr(self, "_paused", False):
+            return True
+        return any(
+            item.get("status") == "pending" for item in self._queue_items
+        )
 
     def _queue_find_id(self, item_id):
         for i, item in enumerate(getattr(self, "_queue_items", [])):
@@ -8527,6 +9370,7 @@ class EditorApp:
         self._jump_remaining = 0
         self._queue_abort = False
         self._queue_continue_next = False
+        self._paused = False
         self._refresh_queue_ui()
 
     def clear_queue(self):
@@ -8563,18 +9407,25 @@ class EditorApp:
         for child in rows.winfo_children():
             child.destroy()
         items = self._queue_items
+        frame = getattr(self, "queue_frame", None)
         if not items:
             try:
                 header.pack_forget()
                 rows.pack_forget()
+                if frame is not None and frame.winfo_manager():
+                    self.paned.forget(frame)
             except Exception:
                 pass
             return
         try:
+            if frame is not None and not frame.winfo_manager():
+                self.paned.add(
+                    frame, minsize=170, width=240, before=self.chat_panel
+                )
             if not header.winfo_manager():
-                header.pack(fill="x", padx=10, pady=(4, 2))
+                header.pack(fill="x", padx=6, pady=(6, 2))
             if not rows.winfo_manager():
-                rows.pack(fill="x", padx=10, pady=(0, 4))
+                rows.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         except Exception:
             return
         try:
@@ -8598,8 +9449,10 @@ class EditorApp:
             bg, fg = colors.get(status, colors["pending"])
             row = tk.Frame(rows, bg=bg, highlightbackground="#e5e7eb", highlightthickness=1)
             row.pack(fill="x", pady=1)
+            top_row = tk.Frame(row, bg=bg)
+            top_row.pack(fill="x")
             num = tk.Label(
-                row,
+                top_row,
                 text=str(idx + 1),
                 width=3,
                 bg="#e0e7ff",
@@ -8607,24 +9460,17 @@ class EditorApp:
                 font=("Tahoma", 9, "bold"),
             )
             num.pack(side="right", padx=(0, 4), pady=2)
+            status_lbl = tk.Label(
+                top_row,
+                text=QUEUE_STATUS_LABELS.get(status, status),
+                bg=bg,
+                fg=fg,
+                font=("Tahoma", 8, "bold"),
+            )
+            status_lbl.pack(side="right", padx=(4, 2), pady=2)
             if status == "pending":
-                edit_btn = tk.Button(
-                    row,
-                    text="ویرایش",
-                    command=lambda i=idx: self._edit_queue_item(i),
-                    font=("Tahoma", 8),
-                    bg="#eef2ff",
-                    fg="#3730a3",
-                    activebackground="#e0e7ff",
-                    relief="flat",
-                    bd=0,
-                    padx=6,
-                    pady=1,
-                    cursor="hand2",
-                )
-                edit_btn.pack(side="left", padx=(2, 0), pady=2)
                 del_btn = tk.Button(
-                    row,
+                    top_row,
                     text="حذف",
                     command=lambda i=idx: self._delete_queue_item(i),
                     font=("Tahoma", 8),
@@ -8633,19 +9479,41 @@ class EditorApp:
                     activebackground="#fecaca",
                     relief="flat",
                     bd=0,
-                    padx=6,
+                    padx=5,
                     pady=1,
                     cursor="hand2",
                 )
-                del_btn.pack(side="left", padx=(2, 0), pady=2)
-            status_lbl = tk.Label(
-                row,
-                text=QUEUE_STATUS_LABELS.get(status, status),
-                bg=bg,
-                fg=fg,
-                font=("Tahoma", 8, "bold"),
-            )
-            status_lbl.pack(side="left", padx=(6, 4), pady=2)
+                del_btn.pack(side="left", padx=(1, 0), pady=2)
+                edit_btn = tk.Button(
+                    top_row,
+                    text="ویرایش",
+                    command=lambda i=idx: self._edit_queue_item(i),
+                    font=("Tahoma", 8),
+                    bg="#eef2ff",
+                    fg="#3730a3",
+                    activebackground="#e0e7ff",
+                    relief="flat",
+                    bd=0,
+                    padx=5,
+                    pady=1,
+                    cursor="hand2",
+                )
+                edit_btn.pack(side="left", padx=(1, 0), pady=2)
+                run_btn = tk.Button(
+                    top_row,
+                    text="اجرا",
+                    command=lambda i=idx: self._handle_queue_jump(i + 1, 1),
+                    font=("Tahoma", 8, "bold"),
+                    bg="#dcfce7",
+                    fg="#166534",
+                    activebackground="#bbf7d0",
+                    relief="flat",
+                    bd=0,
+                    padx=5,
+                    pady=1,
+                    cursor="hand2",
+                )
+                run_btn.pack(side="left", padx=(1, 0), pady=2)
             preview_text = command_preview(item.get("text", ""), 110)
             if item.get("image"):
                 preview_text = "🖼 " + preview_text
@@ -8657,8 +9525,9 @@ class EditorApp:
                 font=("Tahoma", 9),
                 anchor="e",
                 justify="right",
+                wraplength=170,
             )
-            text_lbl.pack(side="right", fill="x", expand=True, padx=(0, 4), pady=2)
+            text_lbl.pack(fill="x", padx=5, pady=(0, 3))
             if status == "pending":
                 text_lbl.bind("<Double-Button-1>", lambda e, i=idx: self._edit_queue_item(i))
                 num.bind("<Double-Button-1>", lambda e, i=idx: self._edit_queue_item(i))
@@ -8878,7 +9747,7 @@ class EditorApp:
         if backend is None:
             return
         self._queue_abort = False
-        self._pending_jump = None
+        self._paused = False
         self._queue_current = None
         self._launch_queue_item(idx, backend)
 
@@ -8901,8 +9770,8 @@ class EditorApp:
                 "providers": [dict(p) for p in self.online_config.get("providers", [])],
             }
             model = ""
-            LAST_ONLINE_USED["name"] = ""
-            LAST_ONLINE_USED["model"] = ""
+            # Keep LAST_ONLINE_USED so the next chat starts with the provider
+            # that answered last; if it fails, the others are tried in order.
             self._refresh_active_model()
         else:
             online = None
@@ -8920,7 +9789,10 @@ class EditorApp:
         if busy:
             self.input_text.configure(state="normal")
             self.btn_send.configure(state="normal", text="افزودن به صف")
-            self.btn_stop.configure(state="normal")
+            self.btn_stop.configure(
+                state="normal", text="توقف", bg="#fee2e2", fg="#b91c1c",
+                activebackground="#fecaca", activeforeground="#b91c1c",
+            )
             self.model_combo.configure(state="disabled")
             self.menu_btn.configure(state="disabled")
             self.more_btn.configure(state="disabled")
@@ -8934,7 +9806,20 @@ class EditorApp:
             except Exception:
                 pass
             self.btn_send.configure(state="normal", text="ارسال")
-            self.btn_stop.configure(state="disabled")
+            try:
+                paused = self._has_paused_work()
+            except Exception:
+                paused = False
+            if paused:
+                self.btn_stop.configure(
+                    state="normal", text="ادامه", bg="#dcfce7", fg="#166534",
+                    activebackground="#bbf7d0", activeforeground="#14532d",
+                )
+            else:
+                self.btn_stop.configure(
+                    state="disabled", text="توقف", bg="#fee2e2", fg="#b91c1c",
+                    activebackground="#fecaca", activeforeground="#b91c1c",
+                )
             self.menu_btn.configure(state="normal")
             self.more_btn.configure(state="normal")
             self.new_chat_btn.configure(state="normal")
@@ -8970,6 +9855,7 @@ class EditorApp:
         self._queue_abort = False
         self._queue_continue_next = False
         self._resume_after_stop = False
+        self._paused = False
         self._queue_add(text, image=image)
         self._refresh_queue_ui()
         return self._launch_queue_item(0, backend)
@@ -9052,6 +9938,7 @@ class EditorApp:
         self._queue_current = index
         self._queue_abort = False
         self._resume_after_stop = False
+        self._paused = False
         self._self_upgrade = None
         item["status"] = "running"
         self.cancel_event = threading.Event()
@@ -9092,6 +9979,7 @@ class EditorApp:
             pass
 
     def stop(self):
+        """Pause the current task. The stop button then becomes «ادامه»."""
         try:
             self._cancel_pending_question()
         except Exception:
@@ -9100,12 +9988,34 @@ class EditorApp:
             self.cancel_event.set()
             close_active_responses()
             self._queue_abort = True
-            self._pending_jump = None
-            self._jump_target_id = None
-            self._jump_remaining = 0
-            self._set_status("در حال توقف...", "#cc0000")
-            self._set_activity("در حال توقف...", True)
+            self._set_status("در حال توقف (Pause)...", "#cc0000")
+            self._set_activity("در حال توقف (Pause)...", True)
+            try:
+                self.btn_stop.configure(state="disabled", text="در حال توقف...")
+            except Exception:
+                pass
             self._refresh_queue_ui()
+
+    def _on_stop_or_resume(self):
+        """Stop button: pause while busy, or continue the paused work."""
+        if getattr(self, "busy", False):
+            self.stop()
+        else:
+            self.resume_paused()
+
+    def resume_paused(self):
+        """Continue the paused task or the pending queue (the «ادامه» button)."""
+        self._queue_ensure()
+        if getattr(self, "busy", False):
+            return False
+        if not self._has_paused_work():
+            return False
+        self._paused = False
+        started = self._continue_work("ادامه بده")
+        if not started:
+            self._paused = True
+            self._apply_busy_ui(False)
+        return bool(started)
 
     def on_restore_last_change(self):
         ok, message = restore_last_change(self.work_dir())
@@ -9397,7 +10307,11 @@ class EditorApp:
                     anchor="e",
                     justify="right",
                     wraplength=wrap - 30,
-                    command=lambda opt=option: self._answer_pending_question(opt),
+                    command=(
+                        (lambda opt=option: self._pick_folder_for_question(state, opt))
+                        if is_folder_picker_option(option)
+                        else (lambda opt=option: self._answer_pending_question(opt))
+                    ),
                 )
                 btn.pack(fill="x", pady=3)
                 self._bind_chat_wheel(btn)
@@ -9555,6 +10469,45 @@ class EditorApp:
             state["done"].set()
         return True
 
+    def _pick_folder_for_question(self, state=None, option=""):
+        """Open a folder chooser for a «select folder» option and submit the path."""
+        state = state or self._pending_question_state()
+        if state is None or state.get("answered") or state.get("cancelled"):
+            return False
+        done = state.get("done")
+        if done is not None and done.is_set():
+            return False
+        initial = ""
+        try:
+            initial = load_mt5_config().get("terminal_dir") or ""
+        except Exception:
+            initial = ""
+        if not initial or not os.path.isdir(initial):
+            try:
+                initial = os.path.expanduser("~")
+            except Exception:
+                initial = ""
+        try:
+            folder = filedialog.askdirectory(
+                parent=self.root,
+                title="انتخاب پوشه",
+                initialdir=initial,
+                mustexist=True,
+            )
+        except TypeError:
+            try:
+                folder = filedialog.askdirectory(
+                    parent=self.root, title="انتخاب پوشه", initialdir=initial
+                )
+            except Exception:
+                folder = ""
+        except Exception:
+            folder = ""
+        folder = str(folder or "").strip()
+        if not folder:
+            return False
+        return self._answer_pending_question(folder)
+
     def _cancel_pending_question(self, state=None):
         """Cancel a waiting question (Stop button or ended task)."""
         if state is None:
@@ -9640,6 +10593,77 @@ class EditorApp:
         if state.get("cancelled") or state.get("answer") is None:
             return None
         return state["answer"]
+
+    def _ask_mt5_folder(self, cancel):
+        """Ask in the chat for the MetaTrader 5 install folder."""
+        return self._ask_user_question(
+            MT5_FOLDER_QUESTION, cancel, [MT5_FOLDER_OPTION]
+        )
+
+    def _choose_mt5_version(self, versions, cancel):
+        """Ask the user which MetaTrader 5 install to open when several exist.
+
+        Returns the chosen install folder, or None when nothing valid was chosen.
+        """
+        if cancel is not None and cancel.is_set():
+            return None
+        versions = [v for v in versions if v]
+        if not versions:
+            return None
+        if len(versions) == 1:
+            return versions[0]
+        question = (
+            "%d نسخهٔ MetaTrader 5 روی این سیستم پیدا شد. کدام نسخه باز شود؟"
+            % len(versions)
+        )
+        answer = self._ask_user_question(question, cancel, list(versions))
+        if not answer:
+            return None
+        path = strip_bidi_marks(str(answer)).strip()
+        for version in versions:
+            if _mt5_path_key(version) == _mt5_path_key(path):
+                return version
+        config, err = mt5_config_from_folder(path)
+        if err:
+            self._emit_system_note(err)
+            return None
+        return (config or {}).get("terminal_dir") or None
+
+    def _emit_system_note(self, text):
+        text = strip_bidi_marks(str(text or "")).strip()
+        if not text:
+            return
+        try:
+            self.root.after(0, lambda: self.append_chat("سیستم", text))
+        except Exception:
+            pass
+
+    def _retry_mt5_with_folder(self, tool, call, first_result, cancel):
+        """Ask the user for the MT5 folder, save it, and retry the tool.
+
+        Called after an MT5 tool failed because MetaTrader 5 was not found.
+        The folder chosen by the user (for example from the «انتخاب پوشه» option
+        in the chat) is saved to the MT5 settings, so later calls work without
+        asking again. Returns (ok, result), or None when it was not retried.
+        """
+        if tool == "mt5_status" or not is_mt5_missing_result(first_result):
+            return None
+        for _ in range(3):
+            if cancel is not None and cancel.is_set():
+                return None
+            answer = self._ask_mt5_folder(cancel)
+            if not answer:
+                return None
+            config, err = mt5_config_from_folder(answer)
+            if err:
+                self._emit_system_note(err)
+                continue
+            save_mt5_config(config)
+            ok, result = execute_mt5_tool(call, cancel)
+            if ok or not is_mt5_missing_result(result):
+                return ok, result
+            self._emit_system_note(result)
+        return None
 
     def _ask_approval(self, tool, path, call, cancel):
         """Ask the user on the main thread before a file write or edit.
@@ -9798,6 +10822,14 @@ class EditorApp:
             target = command_preview(
                 str(call.get("question") or "").strip(), 90
             ) or "(بدون سؤال)"
+        elif tool in CONFIG_TOOLS:
+            chat_role = "تنظیمات"
+            action = str(call.get("action") or "").strip().lower()
+            target = (
+                str(call.get("name") or "").strip()
+                or CONFIG_ACTION_LABELS.get(action, action)
+                or label
+            )
         elif tool == "save_user_info":
             chat_role = "فایل"
             target = "user_info.txt"
@@ -9843,6 +10875,18 @@ class EditorApp:
                         self.root.after(0, _record_qa)
                     except Exception:
                         pass
+        elif tool in CONFIG_TOOLS:
+            action = str(call.get("action") or "").strip().lower()
+            if action in CONFIG_WRITE_ACTIONS and not self._ask_approval(tool, target, call, cancel):
+                ok = False
+                if cancel.is_set():
+                    result = "[خطا: تنظیمات API تغییر نکرد؛ عملیات متوقف شد.]"
+                else:
+                    result = "[خطا: تنظیمات API تغییر نکرد؛ کاربر اجازه نداد.]"
+            else:
+                ok, result = execute_online_config_tool(call)
+                if ok:
+                    self._refresh_after_config_change()
         elif tool in WEB_LABELS and not self._internet_allowed():
             ok = False
             result = "[خطا: دسترسی اینترنت ندارم.]"
@@ -9922,14 +10966,41 @@ class EditorApp:
                 save_user_info(text)
                 ok, result = True, "[انجام شد: اطلاعات کاربر ذخیره شد.]"
         elif tool in MT5_TOOLS:
-            if tool in MT5_ACTION_TOOLS and not self._ask_approval(tool, target, call, cancel):
+            mt5_override = None
+            chosen_ok = True
+            if tool == "open_mt5" and not str(call.get("path") or "").strip():
+                try:
+                    versions = detect_mt5_versions()
+                except Exception:
+                    versions = []
+                if len(versions) > 1:
+                    chosen = self._choose_mt5_version(versions, cancel)
+                    if not chosen:
+                        chosen_ok = False
+                        ok = False
+                        if cancel.is_set():
+                            result = "[خطا: باز کردن متاتریدر ۵ لغو شد.]"
+                        else:
+                            result = "[خطا: کاربر نسخه‌ای از MetaTrader 5 انتخاب نکرد.]"
+                    else:
+                        mt5_override = {
+                            "terminal_dir": chosen, "data_dir": "", "mql5_dir": "",
+                        }
+            if chosen_ok and tool in MT5_ACTION_TOOLS and not self._ask_approval(tool, target, call, cancel):
                 ok = False
                 if cancel.is_set():
                     result = "[خطا: کار متاتریدر ۵ انجام نشد؛ عملیات متوقف شد.]"
                 else:
                     result = "[خطا: کار متاتریدر ۵ انجام نشد؛ کاربر اجازه نداد.]"
-            else:
-                ok, result = execute_mt5_tool(call, cancel)
+            elif chosen_ok:
+                if mt5_override is not None:
+                    ok, result = execute_mt5_tool(call, cancel, config=mt5_override)
+                else:
+                    ok, result = execute_mt5_tool(call, cancel)
+                if not ok and mt5_override is None:
+                    retried = self._retry_mt5_with_folder(tool, call, result, cancel)
+                    if retried is not None:
+                        ok, result = retried
         elif tool in WEB_LABELS:
             ok, result = execute_web_tool(call, cancel)
         else:
@@ -9981,7 +11052,10 @@ class EditorApp:
             use_web = bool(self.web_access_var.get())
         use_tools = True  # ask_user is always available, even without file/web access
         native_tools = (
-            build_online_tool_specs(use_file, use_web, include_ask_user=True)
+            build_online_tool_specs(
+                use_file, use_web, include_ask_user=True, include_mt5=True,
+                include_config=True,
+            )
             if online else []
         )
         image_data_url = image.get("data_url") if isinstance(image, dict) else image
@@ -9991,17 +11065,19 @@ class EditorApp:
         if use_file:
             sys_text += self._working_folder_prompt()
         if native_tools:
-            if use_file or use_web:
-                sys_text += "\n\n" + NATIVE_TOOL_SYSTEM
+            sys_text += "\n\n" + NATIVE_TOOL_SYSTEM
             sys_text += "\n\n" + ASK_USER_GUIDE
         else:
             if use_file:
                 sys_text += "\n\n" + FILE_TOOL_SYSTEM
+            else:
+                sys_text += "\n\n" + MT5_LOCAL_SYSTEM
             if use_web:
                 sys_text += "\n\n" + WEB_TOOL_SYSTEM
             sys_text += "\n\n" + ASK_TOOL_SYSTEM
+            sys_text += "\n\n" + CONFIG_TOOL_SYSTEM
         def allowed(tool):
-            if tool in ASK_TOOLS:
+            if tool in ASK_TOOLS or tool in MT5_TOOLS or tool in CONFIG_TOOLS:
                 return True
             return (tool in WEB_LABELS and use_web) or (
                 tool in TOOL_LABELS and use_file
@@ -10289,6 +11365,7 @@ class EditorApp:
             self.root.after(0, lambda: self._set_status("انجام شد", "#006400"))
 
     def _finish_task(self):
+        self._persist_last_used_provider()
         try:
             self._cancel_pending_question()
         except Exception:
@@ -10303,12 +11380,10 @@ class EditorApp:
         self.busy = False
         if aborted:
             self._queue_abort = False
-            self._pending_jump = None
-            self._jump_target_id = None
-            self._jump_remaining = 0
+            self._paused = True
             self._queue_current = None
             self._apply_busy_ui(False)
-            self._set_idle_status()
+            self._set_status("متوقف شد - برای ادامه «ادامه» را بزن", "#cc7a00")
             self._set_activity("")
             self._refresh_queue_ui()
             self.input_text.focus_set()
@@ -10326,6 +11401,7 @@ class EditorApp:
         self._queue_current = None
         self._queue_abort = False
         self._resume_after_stop = False
+        self._paused = False
         self._pending_jump = None
         self._jump_target_id = None
         self._jump_remaining = 0

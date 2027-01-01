@@ -645,6 +645,99 @@ class FailoverSpeedTests(OnlineTestCase):
             ["keyed"],
         )
 
+    def test_last_used_provider_is_tried_first(self):
+        original_used = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        first = self.server.provider("first")
+        second = self.server.provider("second")
+        online = {"providers": [first, second]}
+        editor.LAST_ONLINE_USED.update(name="second", model="mock-model")
+        self.assertEqual(
+            [p["name"] for p in editor.enabled_online_providers(online)],
+            ["second", "first"],
+        )
+        self.server.reply_sse(text_sse(["از سرویس قبلی"]))
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertEqual(answer, "از سرویس قبلی")
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "second")
+
+    def test_last_used_failure_goes_to_next_provider(self):
+        original_used = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        first = self.server.provider("first")
+        second = self.server.provider("second")
+        online = {"providers": [first, second]}
+        editor.LAST_ONLINE_USED.update(name="second", model="mock-model")
+        self.server.reply_json({"error": {"message": "boom"}}, status=500)
+        self.server.reply_sse(text_sse(["از سرویس بعدی"]))
+        answer = editor.chat_online_fallback(
+            online, [{"role": "user", "content": "x"}], self.cancel
+        )
+        self.assertEqual(answer, "از سرویس بعدی")
+        self.assertEqual(len(self.server.requests), 2)
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "first")
+
+    def test_last_used_is_saved_and_restored_on_start(self):
+        original_used = dict(editor.LAST_ONLINE_USED)
+        original_path = editor.CONFIG_PATH
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        self.addCleanup(setattr, editor, "CONFIG_PATH", original_path)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        editor.CONFIG_PATH = os.path.join(tmp.name, "online_config.json")
+        first = self.server.provider("first")
+        second = self.server.provider("second")
+        cfg = {"use_online": True, "providers": [first, second]}
+        editor.LAST_ONLINE_USED.update(name="second", model="mock-model")
+        self.assertTrue(editor.save_online_config(cfg, quiet=True))
+        editor.LAST_ONLINE_USED.update(name="", model="")
+        loaded = editor.load_online_config()
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "second")
+        self.assertEqual(editor.LAST_ONLINE_USED["model"], "mock-model")
+        self.assertEqual(
+            [p["name"] for p in editor.enabled_online_providers(loaded)],
+            ["second", "first"],
+        )
+
+    def test_saved_last_used_is_ignored_when_provider_is_disabled(self):
+        original_used = dict(editor.LAST_ONLINE_USED)
+        original_path = editor.CONFIG_PATH
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        self.addCleanup(setattr, editor, "CONFIG_PATH", original_path)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        editor.CONFIG_PATH = os.path.join(tmp.name, "online_config.json")
+        first = self.server.provider("first")
+        second = self.server.provider("second")
+        cfg = {"use_online": True, "providers": [first, second]}
+        editor.LAST_ONLINE_USED.update(name="second", model="mock-model")
+        self.assertTrue(editor.save_online_config(cfg, quiet=True))
+        cfg["providers"][1]["enabled"] = False
+        self.assertTrue(editor.save_online_config(cfg, quiet=True))
+        editor.LAST_ONLINE_USED.update(name="", model="")
+        loaded = editor.load_online_config()
+        self.assertEqual(editor.LAST_ONLINE_USED["name"], "")
+        self.assertEqual(editor.LAST_ONLINE_USED["model"], "")
+        self.assertEqual(
+            [p["name"] for p in editor.enabled_online_providers(loaded)],
+            ["first"],
+        )
+
+    def test_active_model_text_shows_saved_provider(self):
+        original_used = dict(editor.LAST_ONLINE_USED)
+        self.addCleanup(lambda: editor.LAST_ONLINE_USED.update(original_used))
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.online_config = {
+            "providers": [self.server.provider("first"), self.server.provider("second")]
+        }
+        editor.LAST_ONLINE_USED.update(name="second", model="mock-model")
+        text = app._online_active_text()
+        self.assertIn("second", text)
+        self.assertIn("mock-model", text)
+
     def test_total_wait_time_is_limited(self):
         seen = []
         original = editor._cancellable_urlopen
@@ -754,7 +847,10 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(fake.tool_calls[0]["tool"], "ask_user")
         self.assertEqual(fake.tool_calls[0]["question"], "کدام؟")
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
-        self.assertEqual(names, ["ask_user"])
+        self.assertEqual(
+            names,
+            ["ask_user"] + list(editor.MT5_TOOLS) + ["manage_online_config"],
+        )
         tool_msg = self.server.requests[1]["body"]["messages"][-1]
         self.assertEqual(tool_msg["role"], "tool")
         self.assertEqual(tool_msg["content"], "نتیجه: ask_user")
@@ -817,7 +913,7 @@ class ToolLoopTests(OnlineTestCase):
                 "list_skills", "write_skill", "set_skill_enabled", "save_user_info",
                 "mt5_status", "open_mt5", "open_metaeditor", "list_mt5_files",
                 "read_mt5_file", "write_mt5_file", "edit_mt5_file",
-                "compile_mql5", "run_mt5_backtest",
+                "compile_mql5", "run_mt5_backtest", "manage_online_config",
             ],
         )
         sys_msg = first_body["messages"][0]
@@ -920,7 +1016,9 @@ class ToolLoopTests(OnlineTestCase):
         self.assertEqual(fake.tool_calls[0]["url"], "https://example.com")
         names = [t["function"]["name"] for t in self.server.requests[0]["body"]["tools"]]
         self.assertEqual(
-            names, ["ask_user", "search_web", "fetch_url", "get_weather"]
+            names,
+            ["ask_user"] + list(editor.MT5_TOOLS)
+            + ["manage_online_config", "search_web", "fetch_url", "get_weather"],
         )
 
     def test_reading_web_content_marks_the_task(self):
@@ -2264,6 +2362,212 @@ class WeatherToolTests(unittest.TestCase):
         ok, text = editor.execute_web_tool({"tool": "get_weather", "city": " "})
         self.assertFalse(ok)
         self.assertIn("خطا", text)
+
+
+class ManageOnlineConfigTests(unittest.TestCase):
+    class Root:
+        def after(self, delay, fn):
+            fn()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.cfg_path = os.path.join(self.tmp, "online_config.json")
+        old = editor.CONFIG_PATH
+        editor.CONFIG_PATH = self.cfg_path
+        self.addCleanup(lambda: setattr(editor, "CONFIG_PATH", old))
+
+    def add(self, **extra):
+        call = {
+            "tool": "manage_online_config",
+            "action": "add",
+            "name": "MyAPI",
+            "base_url": "https://api.example.com/v1",
+            "model": "gpt-test",
+            "api_key": "sk-secret-123",
+        }
+        call.update(extra)
+        return editor.execute_online_config_tool(call)
+
+    def test_spec_is_included_when_requested(self):
+        specs = editor.build_online_tool_specs(
+            False, False, include_config=True
+        )
+        self.assertEqual([s["function"]["name"] for s in specs], ["manage_online_config"])
+        spec = specs[0]["function"]["parameters"]
+        self.assertEqual(spec["required"], ["action"])
+        self.assertIn("base_url", spec["properties"])
+
+    def test_add_list_update_delete_round_trip(self):
+        ok, msg = self.add()
+        self.assertTrue(ok, msg)
+        self.assertIn("اضافه شد", msg)
+        self.assertNotIn("sk-secret-123", msg)
+        cfg = editor.load_online_config()
+        self.assertEqual(len(cfg["providers"]), 1)
+        p = cfg["providers"][0]
+        self.assertEqual(p["name"], "MyAPI")
+        self.assertEqual(p["api_key"], "sk-secret-123")
+        self.assertTrue(p["enabled"])
+
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "list"}
+        )
+        self.assertTrue(ok)
+        self.assertIn("MyAPI", msg)
+        self.assertIn("کلید API دارد", msg)
+        self.assertNotIn("sk-secret-123", msg)
+
+        ok, msg = editor.execute_online_config_tool(
+            {
+                "tool": "manage_online_config",
+                "action": "update",
+                "name": "MyAPI",
+                "model": "gpt-new",
+                "new_name": "Renamed",
+            }
+        )
+        self.assertTrue(ok, msg)
+        p = editor.load_online_config()["providers"][0]
+        self.assertEqual(p["name"], "Renamed")
+        self.assertEqual(p["model"], "gpt-new")
+        self.assertEqual(p["api_key"], "sk-secret-123")
+
+        ok, msg = editor.execute_online_config_tool(
+            {
+                "tool": "manage_online_config",
+                "action": "set_enabled",
+                "name": "Renamed",
+                "enabled": "false",
+            }
+        )
+        self.assertTrue(ok, msg)
+        self.assertFalse(editor.load_online_config()["providers"][0]["enabled"])
+
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "delete", "name": "Renamed"}
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(editor.load_online_config()["providers"], [])
+
+    def test_add_validates_fields_and_duplicate_names(self):
+        ok, msg = self.add(base_url="")
+        self.assertFalse(ok)
+        self.assertIn("base_url", msg)
+        ok, msg = self.add(base_url="not a url")
+        self.assertFalse(ok)
+        ok, _ = self.add()
+        self.assertTrue(ok)
+        ok, msg = self.add()
+        self.assertFalse(ok)
+        self.assertIn("update", msg)
+
+    def test_activate_requires_an_enabled_provider(self):
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "activate"}
+        )
+        self.assertFalse(ok)
+        self.add()
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "activate"}
+        )
+        self.assertTrue(ok, msg)
+        self.assertTrue(editor.load_online_config()["use_online"])
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "deactivate"}
+        )
+        self.assertTrue(ok, msg)
+        self.assertFalse(editor.load_online_config()["use_online"])
+
+    def test_unknown_action_and_missing_provider_are_errors(self):
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "explode"}
+        )
+        self.assertFalse(ok)
+        ok, msg = editor.execute_online_config_tool(
+            {"tool": "manage_online_config", "action": "delete", "name": "nobody"}
+        )
+        self.assertFalse(ok)
+        self.assertIn("پیدا نشد", msg)
+
+    def make_app(self, approve=True):
+        app = editor.EditorApp.__new__(editor.EditorApp)
+        app.root = self.Root()
+        app._web_data_seen = False
+        app.file_access_var = FakeVar(False)
+        app.web_access_var = FakeVar(False)
+        app.internet_var = FakeVar(False)
+        app.work_dir = lambda: editor.BASE_DIR
+        app.append_chat = lambda role, text: None
+        app.append_step = lambda text, status: None
+        app._show_tool_activity = lambda *a, **k: None
+        app._set_activity = lambda *a, **k: None
+        def deny_access(kind, cancel=None):
+            raise AssertionError("config tool must not ask file access")
+
+        app._ensure_access = deny_access
+        app.asked_approval = []
+        app._ask_approval = (
+            lambda tool, path, call, cancel:
+            app.asked_approval.append((tool, path, call.get("action"))) or approve
+        )
+        app.refreshed = []
+        app._refresh_after_config_change = lambda: app.refreshed.append(1)
+        return app
+
+    def test_add_runs_without_file_access_and_needs_approval(self):
+        app = self.make_app(approve=True)
+        result = app._handle_tool(
+            {
+                "tool": "manage_online_config", "action": "add",
+                "name": "MyAPI", "base_url": "https://api.example.com/v1",
+                "model": "gpt-test",
+            },
+            threading.Event(),
+        )
+        self.assertIn("اضافه شد", result)
+        self.assertEqual(
+            app.asked_approval,
+            [("manage_online_config", "MyAPI", "add")],
+        )
+        self.assertEqual(app.refreshed, [1])
+        self.assertEqual(len(editor.load_online_config()["providers"]), 1)
+
+    def test_denied_change_does_not_edit_config(self):
+        app = self.make_app(approve=False)
+        result = app._handle_tool(
+            {
+                "tool": "manage_online_config", "action": "add",
+                "name": "MyAPI", "base_url": "https://api.example.com/v1",
+                "model": "gpt-test",
+            },
+            threading.Event(),
+        )
+        self.assertIn("اجازه نداد", result)
+        self.assertEqual(editor.load_online_config()["providers"], [])
+        self.assertEqual(app.refreshed, [])
+
+    def test_list_needs_no_approval(self):
+        app = self.make_app(approve=False)
+        result = app._handle_tool(
+            {"tool": "manage_online_config", "action": "list"},
+            threading.Event(),
+        )
+        self.assertIn("وضعیت AI آنلاین", result)
+        self.assertEqual(app.asked_approval, [])
+
+    def test_approval_detail_hides_api_key(self):
+        detail = editor.approval_detail(
+            "manage_online_config", "MyAPI",
+            {
+                "action": "add", "name": "MyAPI",
+                "base_url": "https://api.example.com/v1",
+                "model": "gpt-test", "api_key": "sk-secret-123",
+            },
+        )
+        self.assertIn("https://api.example.com/v1", detail)
+        self.assertNotIn("sk-secret-123", detail)
 
 
 if __name__ == "__main__":

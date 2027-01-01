@@ -461,5 +461,60 @@ class AskUserToolChatTests(AskUserChatBase):
         self.assertIsNone(app._pending_question)
 
 
+class FolderOptionTests(AskUserChatBase):
+    def test_folder_options_are_detected(self):
+        for text in (
+            "انتخاب پوشه",
+            "انتخاب پوشهٔ MetaTrader 5",
+            "باز کردن پوشه",
+            "Choose folder",
+            "Select Folder",
+        ):
+            self.assertTrue(editor.is_folder_picker_option(text), text)
+        for text in (
+            "بله",
+            "خیر",
+            "پوشه را دستی وارد می‌کنم",
+            "توضیح کاربر",
+            "رایانه",
+        ):
+            self.assertFalse(editor.is_folder_picker_option(text), text)
+
+    def test_clicking_folder_option_opens_folder_dialog_and_returns_path(self):
+        thread, result = self.start_question(
+            "پوشهٔ MetaTrader 5 کجاست؟",
+            ["انتخاب پوشه", "بعداً"],
+        )
+        state = self.app._pending_question
+        picked = []
+
+        def fake_askdirectory(**kwargs):
+            picked.append(kwargs)
+            return "C:/MT5"
+
+        with mock.patch.object(
+            editor.filedialog, "askdirectory", side_effect=fake_askdirectory
+        ):
+            self.assertTrue(state["buttons"][0][0].invoke())
+        self.join(thread)
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(result["answer"], "C:/MT5")
+        self.assertEqual(self.chats[-1], ("شما", "C:/MT5"))
+        self.assertIsNone(self.app._pending_question)
+
+    def test_cancelled_folder_dialog_keeps_the_question_open(self):
+        thread, result = self.start_question("کجاست؟", ["انتخاب پوشه"])
+        state = self.app._pending_question
+        with mock.patch.object(
+            editor.filedialog, "askdirectory", return_value=""
+        ):
+            self.assertFalse(state["buttons"][0][0].invoke())
+        self.assertIs(self.app._pending_question, state)
+        self.assertTrue(thread.is_alive())
+        self.app._cancel_pending_question()
+        self.join(thread)
+        self.assertIsNone(result["answer"])
+
+
 if __name__ == "__main__":
     unittest.main()
